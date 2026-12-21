@@ -9,7 +9,6 @@
   table { border-collapse: collapse; margin: 4px 0 12px; }
   th, td { border: 1px solid #999; padding: 2px 6px; text-align: left; vertical-align: top; font-size: 13px; }
   code, .h { font-family: monospace; font-size: 12px; word-break: break-all; }
-  nav a { margin-right: 10px; }
   .err { color: #b00; }
   section { overflow-x: auto; }
 </style>
@@ -20,19 +19,10 @@
   token: <input id="token" type="password" size="40"> <button onclick="saveToken()">set</button>
   <span id="status"></span>
 </p>
-<nav>
-  <a href="#overview">overview</a><a href="#hooks">hooks</a><a href="#votes">votes</a>
-  <a href="#blocks">blocks</a><a href="#commitments">commitments</a><a href="#aux">aux blocks</a>
-  <a href="#accounts">accounts</a><a href="#payouts">payouts</a><a href="#workers">workers</a>
-  <a href="#settings">settings</a>
-</nav>
-
 <section><h2 id="overview">overview</h2><div id="overview-body"></div></section>
 
 <section>
 <h2 id="hooks">hooks</h2>
-<p>Sidechain nodes speaking <code>scruple-mm-hook-v1</code>. Each one authenticates with its token and calls the pool:
-<code>POST /mm/v1/work</code> to say what to commit and how to vote, <code>GET /mm/v1/proofs?after=ID&amp;wait=30</code> to collect aux proofs.</p>
 <div id="hooks-body"></div>
 <h3 id="hook-form-title">add hook</h3>
 <form id="hook-form" onsubmit="saveHook(event)">
@@ -48,7 +38,6 @@
 
 <section>
 <h2 id="votes">drivechain votes</h2>
-<p>Votes passed to <code>get_block_template</code>, so every block the pool mines casts them. <i>hook</i> follows the first enabled hook allowed to vote on the slot.</p>
 <div id="votes-body"></div>
 </section>
 
@@ -56,7 +45,7 @@
 
 <section>
 <h2 id="commitments">commitment outputs</h2>
-<p>Coinbase outputs paying <code>1-of-2 {P, DC_M(aux_root)}</code>, with what's needed to spend them. <button onclick="sweep()">sweep mature ones to the reward address</button></p>
+<p><button onclick="sweep()">sweep mature commitments to reward address</button></p>
 <div id="commitments-body"></div>
 </section>
 
@@ -125,7 +114,7 @@ async function loadOverview() {
       <tr><th>hashrate</th><td>${fmtHps(o.hashrate_10m)} (10m), ${fmtHps(o.hashrate_1h)} (1h), ${o.workers} workers</td></tr>
       <tr><th>reward address</th><td><code>${esc(o.reward_address || 'none!')}</code></td></tr>
       <tr><th>payout wallet</th><td>${esc(o.wallet || 'none (payouts disabled)')}</td></tr>
-      <tr><th>merge-mining key P</th><td>${h(o.mm_pubkey)} <i>(keep mm-key.seed backed up)</i></td></tr>
+      <tr><th>merge-mining key P</th><td>${h(o.mm_pubkey)}</td></tr>
       <tr><th>balances</th><td>immature ${xsl(o.balances.immature)}, pending ${xsl(o.balances.pending)}, paid ${xsl(o.balances.paid)} XSL</td></tr>
       <tr><th>unswept commitments</th><td>${xsl(o.commitment_unspent_grains)} XSL</td></tr>
       <tr><th>PPLNS</th><td>${o.pplns_shares} shares, window work ${o.pplns_window_work}, round work ${o.round_work}</td></tr>

@@ -4,6 +4,7 @@
 
 use std::sync::Arc;
 
+use axum::extract::ws::rejection::WebSocketUpgradeRejection;
 use axum::extract::{Path, Query, State, WebSocketUpgrade};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{Html, IntoResponse, Redirect, Response};
@@ -26,7 +27,7 @@ const ADMIN_HTML: &str = include_str!("../web/admin.html");
 
 pub fn router(app: Arc<App>) -> Router {
     Router::new()
-        .route("/", get(|| async { Redirect::temporary("/admin") }))
+        .route("/", get(root))
         .route("/ws", get(ws))
         .route("/ws/pool", get(ws))
         .route("/api/v1/stats", get(stats))
@@ -108,6 +109,16 @@ fn edit_config(
     *app.config.write().unwrap() = cfg.clone();
     app.rebuild.notify_one();
     Ok(cfg)
+}
+
+async fn root(
+    State(app): AppState,
+    upgrade: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
+) -> Response {
+    match upgrade {
+        Ok(upgrade) => ws(State(app), upgrade).await,
+        Err(_) => Redirect::temporary("/admin").into_response(),
+    }
 }
 
 async fn ws(State(app): AppState, upgrade: WebSocketUpgrade) -> Response {

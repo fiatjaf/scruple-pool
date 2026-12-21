@@ -42,9 +42,9 @@ struct Cli {
     /// HTTP listen address (WebSocket at /ws, admin at /admin)
     #[arg(long, default_value = "0.0.0.0:8334")]
     listen: String,
-    /// scruple node JSON-RPC address
-    #[arg(long, default_value = "127.0.0.1:8332")]
-    rpc: String,
+    /// scruple node JSON-RPC address (default: 127.0.0.1:<network RPC port>)
+    #[arg(long)]
+    rpc: Option<String>,
     /// scruple node data directory (its .cookie authenticates the RPC)
     #[arg(long)]
     scruple_dir: PathBuf,
@@ -63,6 +63,23 @@ fn parse_network(s: &str) -> Result<Network, String> {
         "devnet" => Ok(Network::Devnet),
         _ => Err(format!("unknown network {s:?}")),
     }
+}
+
+fn resolve_rpc_addr(arg: Option<String>, network: Network) -> Result<String, String> {
+    let params = NetworkParams::for_network(network);
+    let addr = arg.unwrap_or_else(|| format!("127.0.0.1:{}", params.default_rpc_port));
+    let port = addr
+        .rsplit_once(':')
+        .and_then(|(_, p)| p.parse::<u16>().ok());
+    if port == Some(params.default_p2p_port) {
+        return Err(format!(
+            "--rpc {addr} uses the {network:?} P2P port {}; the node's JSON-RPC port is {} (default 127.0.0.1:{})",
+            params.default_p2p_port,
+            params.default_rpc_port,
+            params.default_rpc_port
+        ));
+    }
+    Ok(addr)
 }
 
 /// Read a 32-byte hex secret from `path`, creating it if missing.
@@ -88,6 +105,7 @@ fn secret_file(path: &Path) -> Result<Hash32, String> {
 
 async fn run(cli: Cli) -> Result<(), String> {
     let network = parse_network(&cli.network)?;
+    let rpc = resolve_rpc_addr(cli.rpc, network)?;
     fs::create_dir_all(&cli.data_dir).map_err(|e| e.to_string())?;
     let config = PoolConfig::load(&cli.data_dir)?;
     config.validate()?;
@@ -112,7 +130,7 @@ async fn run(cli: Cli) -> Result<(), String> {
     };
 
     let node = Node {
-        rpc: cli.rpc.clone(),
+        rpc: rpc.clone(),
         data_dir: cli.scruple_dir.clone(),
     };
     let info = node.call("info", serde_json::json!({}))?;
