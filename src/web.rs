@@ -19,7 +19,7 @@ use crate::app::{bits_work, App};
 use crate::config::{HookConfig, PoolConfig, Settings, SlotPolicy};
 use crate::hooks::{ProofResult, WirePush};
 use crate::ledger::{BlockStatus, OutputKind};
-use crate::{payouts, stratum};
+use crate::{miner, payouts};
 
 type AppState = State<Arc<App>>;
 
@@ -124,7 +124,7 @@ async fn root(
 async fn ws(State(app): AppState, upgrade: WebSocketUpgrade) -> Response {
     upgrade
         .max_message_size(256 * 1024)
-        .on_upgrade(move |socket| stratum::handle_socket(app, socket))
+        .on_upgrade(move |socket| miner::handle_socket(app, socket))
 }
 
 // ---------------------------------------------------------------------------------------------

@@ -7,7 +7,7 @@ mod hooks;
 mod ledger;
 mod node;
 mod payouts;
-mod stratum;
+mod miner;
 mod tasks;
 mod web;
 

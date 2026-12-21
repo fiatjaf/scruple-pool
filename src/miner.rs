@@ -174,7 +174,7 @@ pub async fn handle_socket(app: Arc<App>, mut ws: WebSocket) {
             last_share: 0,
         },
     );
-    println!("[stratum] worker {id} connected: {address} {worker}");
+    println!("[miner] worker {id} connected: {address} {worker}");
 
     let (fee_bps, min_payout) = {
         let s = &app.config.read().unwrap().settings;
@@ -196,7 +196,7 @@ pub async fn handle_socket(app: Arc<App>, mut ws: WebSocket) {
     }
     app.workers.lock().unwrap().remove(&id);
     println!(
-        "[stratum] worker {id} disconnected ({} accepted, {} rejected)",
+        "[miner] worker {id} disconnected ({} accepted, {} rejected)",
         sess.accepted, sess.rejected
     );
 }
