@@ -1,0 +1,18 @@
+[package]
+name = "scruple-pool"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "scruple-pool-v1 mining pool with merge-mining and drivechain voting driven by sidechain hooks"
+
+[dependencies]
+axum = { version = "0.8", features = ["ws"] }
+clap = { version = "4.5", features = ["derive", "env"] }
+hex = "0.4"
+rand = "0.8"
+redb = "2"
+scruple = { path = "../scruple" }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "signal"] }
+zeroize = "1"
