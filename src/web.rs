@@ -13,6 +13,7 @@ use axum::{Json, Router};
 use scruple::chain::now_unix_secs;
 use scruple::crypto::{format_address_bech32m, parse_address_for_network};
 use scruple::drivechain::SLOTS;
+use scruple::types::TxAuth;
 use serde_json::{json, Value};
 
 use crate::app::{bits_work, App};
@@ -39,6 +40,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/mm/v1/proofs/{id}/result", post(mm_result))
         .route("/admin", get(|| async { Html(ADMIN_HTML) }))
         .route("/admin/api/overview", get(overview))
+        .route("/admin/api/template", get(template))
         .route("/admin/api/settings", get(get_settings).put(put_settings))
         .route("/admin/api/hooks", get(list_hooks).post(add_hook))
         .route(
@@ -524,6 +526,55 @@ async fn overview(State(app): AppState, headers: HeaderMap) -> Response {
         "commitment_unspent_grains": commit_unspent,
         "blocks": ledger.blocks.len(),
         "aux_blocks": ledger.aux_blocks.len(),
+    }))
+    .into_response()
+}
+
+/// The block template of the current job, with every transaction in it.
+async fn template(State(app): AppState, headers: HeaderMap) -> Response {
+    guard!(app, headers);
+    let Some(job) = app.current_job() else {
+        return Json(Value::Null).into_response();
+    };
+    let hdr = &job.block.header;
+    let txs: Vec<Value> = job
+        .block
+        .transactions
+        .iter()
+        .enumerate()
+        .map(|(i, tx)| {
+            json!({
+                "index": i,
+                "txid": hex::encode(tx.txid()),
+                "wtxid": hex::encode(tx.wtxid()),
+                "size": tx.to_bytes().len(),
+                "coinbase_height": tx.coinbase_height,
+                "inputs": tx.inputs.iter().map(|o| format!("{}:{}:{}", o.height, o.tx_index, o.out_index)).collect::<Vec<_>>(),
+                "outputs": tx.outputs.iter().map(|o| json!({
+                    "address": app.address(o.addr_version, &o.addr_hash),
+                    "amount": o.amount,
+                })).collect::<Vec<_>>(),
+                "auth": tx.auth.iter().map(|a| match a {
+                    TxAuth::SingleSig { .. } => "single-sig".to_string(),
+                    TxAuth::Multisig { threshold, pubkeys, .. } => format!("{threshold}-of-{} multisig", pubkeys.len()),
+                }).collect::<Vec<_>>(),
+            })
+        })
+        .collect();
+    Json(json!({
+        "job_id": job.id,
+        "height": job.height,
+        "age_secs": job.created.elapsed().as_secs(),
+        "header": {
+            "version": hdr.version,
+            "prev_hash": hex::encode(hdr.prev_hash),
+            "merkle_root": hex::encode(hdr.merkle_root),
+            "timestamp": hdr.timestamp,
+            "target_bits": format!("0x{:08x}", hdr.target_bits),
+        },
+        "seed_hash": hex::encode(job.seed),
+        "size": job.block.to_bytes().len(),
+        "transactions": txs,
     }))
     .into_response()
 }

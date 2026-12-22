@@ -20,6 +20,7 @@
   <span id="status"></span>
 </p>
 <section><h2 id="overview">overview</h2><div id="overview-body"></div></section>
+<section><h2 id="template">block template</h2><div id="template-body"></div></section>
 
 <section>
 <h2 id="hooks">hooks</h2>
@@ -126,6 +127,24 @@ async function loadOverview() {
       ${auxTable(j.aux)}
       <p>votes: ${j.votes.filter(v => v.vote.vote !== 'abstain').map(v => `slot ${v.vote.slot} ${esc(voteStr(v.vote))} (${esc(v.source)})`).join(', ') || 'abstain everywhere'}</p>
       ${outputsTable(j.outputs)}` : '<p><i>no job yet</i></p>'}`;
+}
+
+async function loadTemplate() {
+  const t = await api('template');
+  if (!t) { $('template-body').innerHTML = '<p><i>no job yet</i></p>'; return; }
+  const total = t.transactions.reduce((n, tx) => n + tx.outputs.reduce((m, o) => m + o.amount, 0), 0);
+  $('template-body').innerHTML = `
+    <p>job ${esc(t.job_id)}, height ${t.height}, ${t.transactions.length} txs, ${t.size} bytes, age ${t.age_secs}s<br>
+    version ${t.header.version}, prev ${h(t.header.prev_hash)}, merkle root ${h(t.header.merkle_root)},
+    time ${t.header.timestamp}, bits ${esc(t.header.target_bits)}, seed ${h(t.seed_hash)}<br>
+    outputs total ${xsl(total)} XSL</p>
+    ${table(t.transactions, [
+      ['#', tx => tx.index + (tx.coinbase_height != null ? ' (coinbase)' : '')],
+      ['txid', tx => h(tx.txid)], ['wtxid', tx => h(tx.wtxid)], ['bytes', tx => tx.size],
+      ['inputs', tx => tx.inputs.map(esc).join('<br>')],
+      ['outputs', tx => tx.outputs.map(o => `<code>${esc(o.address)}</code> ${xsl(o.amount)}`).join('<br>')],
+      ['auth', tx => tx.auth.map(esc).join('<br>')],
+    ])}`;
 }
 
 let hooksCache = [];
@@ -277,7 +296,7 @@ async function act(f) {
 async function refresh() {
   if (!token) { $('status').textContent = 'enter the admin token (see admin.token in the data dir)'; return; }
   try {
-    await Promise.all([loadOverview(), loadHooks(), loadVotes(), loadBlocks(), loadCommitments(), loadAux(),
+    await Promise.all([loadOverview(), loadTemplate(), loadHooks(), loadVotes(), loadBlocks(), loadCommitments(), loadAux(),
       loadAccounts(), loadPayouts(), loadWorkers(), loadSettings()]);
     $('status').textContent = 'updated ' + new Date().toLocaleTimeString();
     $('status').className = '';
