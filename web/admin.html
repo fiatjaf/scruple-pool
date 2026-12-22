@@ -195,6 +195,7 @@ async function loadVotes() {
     ['candidates', s => s.candidates ? table(s.candidates, [
       ['#', c => c.index], ['bundle', c => `<code title="${esc(c.bundle)}">${esc(String(c.bundle).slice(0, 16))}…</code>`],
       ['pays', c => `${xsl(c.amount)} XSL to ${(c.receivers || []).length}: ` + (c.receivers || []).map(r => `<code>${esc(r.receiver)}</code> ${xsl(r.amount)}`).join('<br>')],
+      ['bond back', c => c.bond ? `${xsl(c.bond.amount)} to <code>${esc(c.bond.receiver)}</code>` : 'none'],
       ['votes', c => c.votes]]) : ''],
     ['policy', s => `<select id="mode-${s.slot}">${['hook', 'abstain', 'down', 'up'].map(m => `<option ${s.policy.mode === m ? 'selected' : ''}>${m}</option>`).join('')}</select>
        <br>bundle <input id="bundle-${s.slot}" size="20" placeholder="bundle id (hex)" value="${esc(s.policy.bundle || '')}">
