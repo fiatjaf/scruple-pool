@@ -215,21 +215,19 @@ impl App {
 
         let votes = (0..SLOTS as u8)
             .map(|slot| {
-                let manual = |vote: &str, receiver: Option<String>, amount: Option<u64>| SlotVote {
+                let manual = |vote: &str, bundle: Option<String>| SlotVote {
                     vote: HookVote {
                         slot,
                         vote: vote.into(),
-                        receiver,
-                        amount,
+                        bundle,
                     },
                     source: "manual".into(),
                 };
                 match &cfg.slots[slot as usize] {
-                    SlotPolicy::Abstain => manual("abstain", None, None),
-                    SlotPolicy::Down => manual("down", None, None),
-                    SlotPolicy::Up { receiver, amount } => {
-                        manual("up", Some(receiver.clone()), Some(*amount))
-                    }
+                    SlotPolicy::Abstain => manual("abstain", None),
+                    SlotPolicy::Down => manual("down", None),
+                    SlotPolicy::Up { bundle } if bundle.is_empty() => manual("abstain", None),
+                    SlotPolicy::Up { bundle } => manual("up", Some(bundle.clone())),
                     SlotPolicy::Hook => cfg
                         .hooks
                         .iter()
@@ -245,8 +243,7 @@ impl App {
                             vote: HookVote {
                                 slot,
                                 vote: "abstain".into(),
-                                receiver: None,
-                                amount: None,
+                                bundle: None,
                             },
                             source: "none".into(),
                         }),

@@ -193,19 +193,20 @@ async function loadVotes() {
     ['slot', s => s.slot],
     ['balance', s => xsl(s.balance)],
     ['candidates', s => s.candidates ? table(s.candidates, [
-      ['#', c => c.index], ['receiver', c => `<code>${esc(c.receiver)}</code>`], ['amount', c => c.amount], ['votes', c => c.votes]]) : ''],
+      ['#', c => c.index], ['bundle', c => `<code title="${esc(c.bundle)}">${esc(String(c.bundle).slice(0, 16))}…</code>`],
+      ['pays', c => `${xsl(c.amount)} XSL to ${(c.receivers || []).length}: ` + (c.receivers || []).map(r => `<code>${esc(r.receiver)}</code> ${xsl(r.amount)}`).join('<br>')],
+      ['votes', c => c.votes]]) : ''],
     ['policy', s => `<select id="mode-${s.slot}">${['hook', 'abstain', 'down', 'up'].map(m => `<option ${s.policy.mode === m ? 'selected' : ''}>${m}</option>`).join('')}</select>
-       <br>receiver <input id="recv-${s.slot}" size="20" value="${esc(s.policy.receiver || '')}">
-       <br>amount <input id="amt-${s.slot}" size="10" value="${esc(s.policy.amount || '')}">
+       <br>bundle <input id="bundle-${s.slot}" size="20" placeholder="bundle id (hex)" value="${esc(s.policy.bundle || '')}">
        <button onclick="setVote(${s.slot})">set</button>`],
     ['current job casts', s => s.job_vote ? `${esc(voteStr(s.job_vote.vote))}<br><small>from ${esc(s.job_vote.source)}</small>` : ''],
     ['error', s => `<span class="err">${esc(s.error)}</span>`],
   ]);
 }
-const voteStr = v => v.vote === 'up' ? `up ${v.amount} → ${v.receiver}` : v.vote;
+const voteStr = v => v.vote === 'up' ? `up on bundle ${String(v.bundle).slice(0, 16)}…` : v.vote;
 function setVote(slot) {
   const mode = $('mode-' + slot).value;
-  const body = mode === 'up' ? { mode, receiver: $('recv-' + slot).value.trim(), amount: Number($('amt-' + slot).value) } : { mode };
+  const body = mode === 'up' ? { mode, bundle: $('bundle-' + slot).value.trim() } : { mode };
   act(() => api('votes/' + slot, { method: 'PUT', body: JSON.stringify(body) }));
 }
 

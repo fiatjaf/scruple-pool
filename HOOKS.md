@@ -41,7 +41,7 @@ Neither votes nor merge-mining are node state. The pool passes both straight int
 ```json
 {
   "address": "<pool reward address>",
-  "votes": [{ "slot": 1, "vote": "up", "receiver": "dxsl1p...", "amount": 50000000 }],
+  "votes": [{ "slot": 1, "vote": "up", "bundle": "3f9a...c21e" }],
   "merge_mine": { "miner_pk": "<pool key P>", "aux": [{ "chain_id": "...", "block_hash": "..." }], "amount": 5000 }
 }
 ```
@@ -66,7 +66,7 @@ Called by the **sidechain node** to tell the pool what to commit and how to vote
   "block_hash": "a9cd0bd34f685991fa317976878ce65aced5111c71859f0ec7a9b9f76806ac48",
   "target_bits": 537133055,
   "votes": [
-    { "slot": 1, "vote": "up", "receiver": "dxsl1p...", "amount": 50000000 }
+    { "slot": 1, "vote": "up", "bundle": "3f9a...c21e" }
   ]
 }
 ```
@@ -94,18 +94,18 @@ Reply:
 ### Votes
 
 ```json
-{ "slot": 1, "vote": "up", "receiver": "<scruple address>", "amount": 50000000 }
+{ "slot": 1, "vote": "up", "bundle": "<bundle id, 64 hex>" }
 { "slot": 1, "vote": "down" }
 { "slot": 1, "vote": "abstain" }
 ```
 
 These are exactly `get_block_template`'s `votes` entries:
 
-- `up` names the peg-out candidate by receiver and amount, not by index, since indices shift as candidates come and go. While no live candidate matches, the template abstains.
+- `up` names the peg-out candidate by its bundle id (the hash of its receivers, as `drivechain_info` shows it), not by index, since indices shift as candidates come and go. While no live candidate has that id, the template abstains.
 - `down` votes against every candidate in the slot. `abstain` leaves them alone.
 - Votes are BIP-300 style: up on one candidate is down on the others.
 
-The pool only uses a vote if the admin allowed this sidechain to vote on that slot and the slot's policy is `hook`. The admin can instead fix any slot to a manual `abstain`, `down` or `up`.
+The pool only uses a vote if the admin allowed this sidechain to vote on that slot and the slot's policy is `hook`. The admin can instead fix any slot to a manual `abstain`, `down` or `up` (on a bundle id).
 
 ## `GET /mm/v1/proofs?after=<id>&wait=<secs>`
 
@@ -146,4 +146,4 @@ The first answer for a proof stands, and later ones are ignored.
 
 `sidechain-core` in the `sidechains` workspace speaks this protocol with `toychain node ... --pool http://pool:8334 --pool-token <token> --pool-account <account>`. `--pool-token` is the hook token from the pool admin; `--pool` is the pool's base URL. Block fees go to `--pool-account`.
 
-As the client, `toychain node` calls all three endpoints: it pushes its next candidate and its slot vote to `POST /mm/v1/work` every second when they change, and every 10 s otherwise; it long-polls `GET /mm/v1/proofs`; and it reports each proof with `POST /mm/v1/proofs/<id>/result`. The vote is up on the candidate matching one of the chain's pending withdrawals, down if candidates exist but none match, and abstain otherwise. It publishes the blocks the proofs complete.
+As the client, `toychain node` calls all three endpoints: it pushes its next candidate and its slot vote to `POST /mm/v1/work` every second when they change, and every 10 s otherwise; it long-polls `GET /mm/v1/proofs`; and it reports each proof with `POST /mm/v1/proofs/<id>/result`. The vote is up on the candidate whose bundle is the chain's next one (its oldest pending withdrawals, optionally plus a receiver paying the proposer's bond back), down if candidates exist but none is, and abstain otherwise. It publishes the blocks the proofs complete.

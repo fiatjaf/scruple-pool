@@ -724,11 +724,16 @@ async fn set_vote(
             format!("slots are 0..{}", SLOTS - 1),
         );
     }
-    if let SlotPolicy::Up { receiver, .. } = &policy {
-        if let Err(e) = parse_address_for_network(receiver.trim(), app.network) {
-            return err(StatusCode::BAD_REQUEST, format!("receiver: {e}"));
+    let policy = match policy {
+        SlotPolicy::Up { bundle } => {
+            let bundle = bundle.trim().to_lowercase();
+            if bundle.len() != 64 || hex::decode(&bundle).is_err() {
+                return err(StatusCode::BAD_REQUEST, "bundle must be 64 hex chars");
+            }
+            SlotPolicy::Up { bundle }
         }
-    }
+        p => p,
+    };
     match edit_config(&app, |c| {
         c.slots[slot] = policy.clone();
         Ok(())

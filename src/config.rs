@@ -98,10 +98,11 @@ pub enum SlotPolicy {
     Hook,
     Abstain,
     Down,
-    /// Up on the candidate paying `amount` to `receiver`, abstaining while it isn't live.
+    /// Up on the candidate with this bundle id (hex), abstaining while it isn't live. Empty (as
+    /// a policy saved when candidates were named by receiver and amount loads) abstains.
     Up {
-        receiver: String,
-        amount: u64,
+        #[serde(default)]
+        bundle: String,
     },
 }
 
@@ -170,5 +171,29 @@ impl PoolConfig {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_up_policy_saved_by_receiver_still_loads() {
+        let old = r#"{"mode": "up", "receiver": "dxsl1qexample", "amount": 50000000}"#;
+        let p: SlotPolicy = serde_json::from_str(old).unwrap();
+        assert_eq!(
+            p,
+            SlotPolicy::Up {
+                bundle: String::new()
+            }
+        );
+        let new: SlotPolicy = serde_json::from_str(r#"{"mode": "up", "bundle": "ab"}"#).unwrap();
+        assert_eq!(
+            new,
+            SlotPolicy::Up {
+                bundle: "ab".into()
+            }
+        );
     }
 }

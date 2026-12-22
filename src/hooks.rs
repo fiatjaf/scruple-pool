@@ -29,10 +29,9 @@ pub struct HookVote {
     pub slot: u8,
     /// `up`, `down` or `abstain`.
     pub vote: String,
+    /// For `up`: the id of the peg-out bundle voted for (hex).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub receiver: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub amount: Option<u64>,
+    pub bundle: Option<String>,
 }
 
 /// Validated work from a hook.
@@ -85,8 +84,13 @@ impl WirePush {
             }
             match v.vote.as_str() {
                 "down" | "abstain" => {}
-                "up" if v.receiver.is_some() && v.amount.is_some() => {}
-                "up" => return Err("an 'up' vote needs 'receiver' and 'amount'".into()),
+                "up" => {
+                    let id = v
+                        .bundle
+                        .as_deref()
+                        .ok_or("an 'up' vote needs a 'bundle' id")?;
+                    parse_hash(id, "bundle")?;
+                }
                 other => return Err(format!("vote {other:?} is not up, down or abstain")),
             }
         }
@@ -116,5 +120,33 @@ mod opt_hex_hash {
             Some(h) => s.serialize_str(&hex::encode(h)),
             None => s.serialize_none(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn push(votes: serde_json::Value) -> Result<Work, String> {
+        let w: WirePush = serde_json::from_value(serde_json::json!({
+            "protocol": PROTOCOL,
+            "chain_id": hex::encode([1u8; 32]),
+            "target_bits": 0x2003_ffff,
+            "votes": votes,
+        }))
+        .unwrap();
+        w.validate()
+    }
+
+    #[test]
+    fn up_votes_name_a_bundle() {
+        let id = hex::encode([7u8; 32]);
+        let w = push(serde_json::json!([{ "slot": 1, "vote": "up", "bundle": id }])).unwrap();
+        assert_eq!(w.votes[0].bundle.as_deref(), Some(id.as_str()));
+        // The old shape, by receiver and amount, no longer names a candidate.
+        let old = serde_json::json!([{ "slot": 1, "vote": "up", "receiver": "x", "amount": 5 }]);
+        assert!(push(old).is_err());
+        assert!(push(serde_json::json!([{ "slot": 1, "vote": "up", "bundle": "abcd" }])).is_err());
+        assert!(push(serde_json::json!([{ "slot": 2, "vote": "down" }])).is_ok());
     }
 }
