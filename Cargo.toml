@@ -6,9 +6,12 @@ license = "MIT"
 description = "scruple-pool-v1 mining pool with merge-mining and drivechain voting driven by sidechain hooks"
 
 [dependencies]
+async-stream = "0.3"
 axum = { version = "0.8", features = ["ws"] }
 clap = { version = "4.5", features = ["derive", "env"] }
+datastar = { version = "0.4", features = ["axum"] }
 hex = "0.4"
+maud = { version = "0.28", features = ["axum"] }
 rand = "0.8"
 redb = "2"
 scruple = { path = "../scruple" }

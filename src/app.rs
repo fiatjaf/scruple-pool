@@ -111,6 +111,8 @@ pub struct App {
     pub rebuild: Notify,
     /// Wakes hooks long-polling for proofs.
     pub proofs: Notify,
+    /// Bumped by admin actions, so admin streams re-render right away.
+    pub admin_changed: watch::Sender<()>,
     pub workers: Mutex<HashMap<u64, WorkerInfo>>,
     pub next_worker: AtomicU64,
     pub verifier: Arc<SharedVerifier>,

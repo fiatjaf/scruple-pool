@@ -1,14 +1,16 @@
 //! scruple-pool: a `scruple-pool-v1` mining pool that merge-mines sidechains and votes on their
 //! drivechain slots, both driven by `scruple-mm-hook-v1` hooks configured from a web interface.
 
+mod admin;
 mod app;
 mod config;
 mod hooks;
 mod ledger;
+mod miner;
 mod node;
 mod payouts;
-mod miner;
 mod tasks;
+mod views;
 mod web;
 
 use std::fs;
@@ -162,6 +164,7 @@ async fn run(cli: Cli) -> Result<(), String> {
         job_tx,
         rebuild: Default::default(),
         proofs: Default::default(),
+        admin_changed: tokio::sync::watch::channel(()).0,
         workers: Mutex::new(Default::default()),
         next_worker: AtomicU64::new(rand::random::<u16>() as u64),
         verifier: Arc::new(SharedVerifier::new()),

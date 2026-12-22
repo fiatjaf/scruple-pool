@@ -1,0 +1,749 @@
+//! The admin interface's HTML. Every section with an `id` is a unit the admin stream patches
+//! (Datastar morphs it in place by that id); forms outside those sections are only replaced by
+//! the responses of the actions that submit them.
+
+use maud::{html, Html, DOCTYPE};
+use scruple::chain::now_unix_secs;
+use scruple::types::TxAuth;
+use serde_json::Value;
+
+use crate::app::{bits_work, App, SlotVote};
+use crate::config::{HookConfig, Settings, SlotPolicy};
+use crate::ledger::{AuxLeaf, BlockStatus, CoinbaseOutput, OutputKind};
+
+const CSS: &str = r#"
+  body { font-family: sans-serif; max-width: 1100px; margin: 0 auto; padding: 8px 16px; }
+  table { border-collapse: collapse; margin: 4px 0 12px; }
+  th, td { border: 1px solid #999; padding: 2px 6px; text-align: left; vertical-align: top; font-size: 13px; }
+  code, .h { font-family: monospace; font-size: 12px; word-break: break-all; }
+  .err { color: #b00; }
+  section { overflow-x: auto; }
+  header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 16px; }
+  nav { display: flex; flex-wrap: wrap; gap: 4px; }
+  nav button.active { font-weight: bold; }
+  #flash:not(:empty) { margin: 8px 0; padding: 4px 8px; border: 1px solid #999; cursor: pointer; }
+"#;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Tab {
+    Status,
+    Mining,
+    Drivechain,
+    Blocks,
+    Miners,
+    Payouts,
+    Settings,
+}
+
+impl Tab {
+    pub const ALL: [Tab; 7] = [
+        Tab::Status,
+        Tab::Mining,
+        Tab::Drivechain,
+        Tab::Blocks,
+        Tab::Miners,
+        Tab::Payouts,
+        Tab::Settings,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Tab::Status => "status",
+            Tab::Mining => "mining",
+            Tab::Drivechain => "drivechain",
+            Tab::Blocks => "blocks",
+            Tab::Miners => "miners",
+            Tab::Payouts => "payouts",
+            Tab::Settings => "settings",
+        }
+    }
+
+    pub fn parse(s: &str) -> Tab {
+        Tab::ALL
+            .into_iter()
+            .find(|t| t.name() == s)
+            .unwrap_or(Tab::Status)
+    }
+}
+
+fn xsl(grains: u64) -> String {
+    format!("{:.8}", grains as f64 / 1e8)
+}
+
+/// A hash, cut short, with the whole of it on hover.
+fn h(s: &str) -> Html {
+    html! { span.h title=(s) { (s.chars().take(16).collect::<String>()) "…" } }
+}
+
+fn ago(t: u64) -> String {
+    if t == 0 {
+        return String::new();
+    }
+    format!("{}s ago", now_unix_secs().saturating_sub(t))
+}
+
+fn fmt_hps(n: u64) -> String {
+    if n >= 1_000_000 {
+        format!("{:.2} MH/s", n as f64 / 1e6)
+    } else if n >= 1_000 {
+        format!("{:.2} kH/s", n as f64 / 1e3)
+    } else {
+        format!("{n} H/s")
+    }
+}
+
+fn output_state(o: &CoinbaseOutput) -> String {
+    match (&o.swept_by, o.unspent) {
+        (Some(txid), _) => format!("swept {}…", &txid[..txid.len().min(16)]),
+        (None, None) => String::new(),
+        (None, Some(unspent)) => {
+            let s = if unspent { "unspent" } else { "spent" };
+            if o.mature {
+                format!("{s}, mature")
+            } else {
+                s.into()
+            }
+        }
+    }
+}
+
+fn vote_str(v: &SlotVote) -> String {
+    match &v.vote.bundle {
+        Some(b) if v.vote.vote == "up" => format!("up on bundle {}…", &b[..b.len().min(16)]),
+        _ => v.vote.vote.clone(),
+    }
+}
+
+fn none() -> Html {
+    html! { p { i { "none" } } }
+}
+
+/// A tab's stream-patched section before the stream fills it.
+fn placeholder(id: &str) -> Html {
+    html! { section id=(id) { p { i { "loading…" } } } }
+}
+
+pub fn login(error: Option<&str>) -> Html {
+    html! {
+        (DOCTYPE)
+        html {
+            head {
+                meta charset="utf-8";
+                meta name="viewport" content="width=device-width, initial-scale=1";
+                title { "scruple pool admin" }
+                style { (Html::from_already_escaped_const(CSS)) }
+            }
+            body {
+                h1 { "scruple pool admin" }
+                @if let Some(e) = error { p.err { (e) } }
+                form method="post" action="/admin/login" {
+                    "token " input name="token" type="password" size="40" autofocus;
+                    " " button { "log in" }
+                }
+                p { small { "the token is in admin.token in the data dir" } }
+            }
+        }
+    }
+}
+
+pub fn page(app: &App) -> Html {
+    let cfg = app.config.read().unwrap().clone();
+    html! {
+        (DOCTYPE)
+        html {
+            head {
+                meta charset="utf-8";
+                meta name="viewport" content="width=device-width, initial-scale=1";
+                title { (cfg.settings.pool_name) " admin" }
+                style { (Html::from_already_escaped_const(CSS)) }
+                script type="module" src="/admin/datastar.js" {}
+            }
+            body data-signals:tab="location.hash.slice(1) || 'status'"
+                data-on:hashchange__window="$tab = location.hash.slice(1) || 'status'" {
+                // Reopened (cancelling the previous one) whenever the tab changes.
+                div data-effect="location.hash = $tab; @get('/admin/stream')" {}
+                header {
+                    h1 { (cfg.settings.pool_name) " admin" }
+                    nav {
+                        @for t in Tab::ALL {
+                            button data-on:click={ "$tab = '" (t.name()) "'" }
+                                data-class:active={ "$tab == '" (t.name()) "'" } { (t.name()) }
+                        }
+                    }
+                    form method="post" action="/admin/logout" { button { "log out" } }
+                }
+                (flash(Ok(String::new())))
+                @for t in Tab::ALL {
+                    main data-show={ "$tab == '" (t.name()) "'" } style="display: none" {
+                        @match t {
+                            Tab::Status => (placeholder("overview")),
+                            Tab::Mining => {
+                                (placeholder("template"))
+                                (placeholder("hooks"))
+                                (hook_form(None))
+                                (placeholder("aux"))
+                            }
+                            Tab::Drivechain => (placeholder("votes")),
+                            Tab::Blocks => {
+                                (placeholder("blocks"))
+                                (placeholder("commitments"))
+                            }
+                            Tab::Miners => {
+                                (placeholder("accounts"))
+                                (placeholder("workers"))
+                            }
+                            Tab::Payouts => (placeholder("payouts")),
+                            Tab::Settings => {
+                                (info(app))
+                                (settings_form(&cfg.settings))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The outcome of the last action. Click to dismiss.
+pub fn flash(msg: Result<String, String>) -> Html {
+    match msg {
+        Ok(m) => html! { div #flash data-on:click="el.textContent = ''" { (m) } },
+        Err(e) => html! { div #flash .err data-on:click="el.textContent = ''" { (e) } },
+    }
+}
+
+pub fn overview(app: &App) -> Html {
+    let job = app.current_job();
+    let error = app.last_error.lock().unwrap().clone();
+    let workers = app.workers.lock().unwrap().len();
+    let reward_address = app.reward_address().map(|(v, h)| app.address(v, &h)).ok();
+    let ledger = app.ledger.lock().unwrap();
+    let immature: u64 = ledger.accounts.values().map(|a| a.immature).sum();
+    let pending: u64 = ledger.accounts.values().map(|a| a.pending).sum();
+    let paid: u64 = ledger.accounts.values().map(|a| a.paid).sum();
+    let unswept: u64 = ledger
+        .blocks
+        .iter()
+        .filter(|b| b.status != BlockStatus::Orphaned)
+        .flat_map(|b| b.outputs.iter())
+        .filter(|o| {
+            o.kind == OutputKind::Commitment && o.unspent != Some(false) && o.swept_by.is_none()
+        })
+        .map(|o| o.amount)
+        .sum();
+    let net_work = bits_work(job.as_ref().map_or(0, |j| j.block.header.target_bits)).max(1);
+    let effort = ledger.pplns.round_work as f64 / net_work as f64 * 100.0;
+    html! {
+        section #overview {
+            h2 { "overview" }
+            @if let Some(e) = error { p.err { (e) } }
+            table {
+                tr { th { "network" } td { (format!("{:?}", app.network).to_lowercase()) } }
+                tr { th { "hashrate" } td {
+                    (fmt_hps(app.hashrate(600))) " (10m), " (fmt_hps(app.hashrate(3600))) " (1h), "
+                    (workers) " workers"
+                } }
+                tr { th { "mining" } td {
+                    @if let Some(j) = &job {
+                        "height " (j.height) ", reward " (xsl(j.reward_total)) " XSL, "
+                        (j.block.transactions.len()) " txs, " (j.aux.len()) " aux chains, job age "
+                        (j.created.elapsed().as_secs()) "s — "
+                        a href="#mining" { "template" }
+                    } @else {
+                        i { "no job yet" }
+                    }
+                } }
+                tr { th { "round" } td {
+                    "effort " (format!("{effort:.1}")) "%, PPLNS window " (ledger.pplns.shares.len()) " shares"
+                } }
+                tr { th { "balances" } td {
+                    "immature " (xsl(immature)) ", pending " (xsl(pending)) ", paid " (xsl(paid)) " XSL"
+                } }
+                tr { th { "unswept commitments" } td { (xsl(unswept)) " XSL" } }
+                tr { th { "found" } td {
+                    (ledger.blocks.len()) " blocks, " (ledger.aux_blocks.len()) " aux blocks"
+                } }
+                tr { th { "reward address" } td { code { (reward_address.as_deref().unwrap_or("none!")) } } }
+                tr { th { "payout wallet" } td {
+                    @match &app.wallet_path {
+                        Some(p) => (p.display().to_string()),
+                        None => "none (payouts disabled)",
+                    }
+                } }
+            }
+        }
+    }
+}
+
+fn outputs_table(outs: &[CoinbaseOutput]) -> Html {
+    if outs.is_empty() {
+        return none();
+    }
+    html! {
+        table {
+            tr { th { "#" } th { "kind" } th { "address" } th { "XSL" } th { "state" } }
+            @for o in outs {
+                tr {
+                    td { (o.index) }
+                    td { (format!("{:?}", o.kind).to_lowercase()) }
+                    td { code { (o.address) } }
+                    td { (xsl(o.amount)) }
+                    td { (output_state(o)) }
+                }
+            }
+        }
+    }
+}
+
+fn aux_table(aux: &[AuxLeaf]) -> Html {
+    if aux.is_empty() {
+        return none();
+    }
+    html! {
+        table {
+            tr { th { "chain" } th { "chain id" } th { "block hash" } th { "target" } }
+            @for a in aux {
+                tr {
+                    td { (a.hook_name) }
+                    td { (h(&a.chain_id)) }
+                    td { (h(&a.block_hash)) }
+                    td { (format!("0x{:x}", a.target_bits)) }
+                }
+            }
+        }
+    }
+}
+
+/// The current job's block template. Nothing in it changes until the job does.
+pub fn template(app: &App) -> Html {
+    let Some(job) = app.current_job() else {
+        return html! { section #template { h2 { "block template" } p { i { "no job yet" } } } };
+    };
+    let hdr = &job.block.header;
+    let txs = &job.block.transactions;
+    html! {
+        section #template {
+            h2 { "block template" }
+            p {
+                "job " (job.id) ", height " (job.height) ", " (txs.len()) " txs, "
+                (job.block.to_bytes().len()) " bytes, reward " (xsl(job.reward_total)) " XSL" br;
+                "version " (hdr.version) ", prev " (h(&hex::encode(hdr.prev_hash)))
+                ", merkle root " (h(&hex::encode(hdr.merkle_root))) ", time " (hdr.timestamp)
+                ", bits " (format!("0x{:08x}", hdr.target_bits)) ", seed " (h(&hex::encode(job.seed)))
+                ", aux root "
+                @match job.aux_root {
+                    Some(r) => (h(&hex::encode(r))),
+                    None => i { "none" },
+                }
+            }
+            h3 { "coinbase outputs" }
+            (outputs_table(&job.outputs))
+            h3 { "aux chains" }
+            (aux_table(&job.aux))
+            details #template-txs data-preserve-attr="open" {
+                summary { (txs.len()) " transactions" }
+                table {
+                    tr { th { "#" } th { "txid" } th { "wtxid" } th { "bytes" } th { "inputs" } th { "outputs" } th { "auth" } }
+                    @for (i, tx) in txs.iter().enumerate() {
+                        tr {
+                            td { (i) @if tx.coinbase_height.is_some() { " (coinbase)" } }
+                            td { (h(&hex::encode(tx.txid()))) }
+                            td { (h(&hex::encode(tx.wtxid()))) }
+                            td { (tx.to_bytes().len()) }
+                            td { @for o in &tx.inputs { (o.height) ":" (o.tx_index) ":" (o.out_index) br; } }
+                            td { @for o in &tx.outputs {
+                                code { (app.address(o.addr_version, &o.addr_hash)) } " " (xsl(o.amount)) br;
+                            } }
+                            td { @for a in &tx.auth {
+                                @match a {
+                                    TxAuth::SingleSig { .. } => "single-sig",
+                                    TxAuth::Multisig { threshold, pubkeys, .. } => { (threshold) "-of-" (pubkeys.len()) " multisig" }
+                                }
+                                br;
+                            } }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn hooks(app: &App) -> Html {
+    let hooks = app.config.read().unwrap().hooks.clone();
+    let states = app.hooks.lock().unwrap().clone();
+    html! {
+        section #hooks {
+            h2 { "hooks" }
+            @if hooks.is_empty() { (none()) } @else {
+                table {
+                    tr {
+                        th { "id" } th { "name" } th { "token" } th { "on" } th { "vote slots" } th { "work" }
+                        th { "last push" } th { "aux found/accepted" } th { "error" } th {}
+                    }
+                    @for c in &hooks {
+                        @let st = states.get(&c.id).cloned().unwrap_or_default();
+                        tr {
+                            td { (c.id) }
+                            td { (c.name) }
+                            td { code { (c.token) } }
+                            td { (if c.enabled { "yes" } else { "no" }) @if c.merge_mine { ", mm" } }
+                            td { (c.vote_slots.iter().map(u8::to_string).collect::<Vec<_>>().join(",")) }
+                            td {
+                                @if let Some(w) = &st.work {
+                                    (w.name) " " (h(&hex::encode(w.chain_id))) br;
+                                    "block "
+                                    @match w.block_hash {
+                                        Some(b) => (h(&hex::encode(b))),
+                                        None => i { "none" },
+                                    }
+                                }
+                            }
+                            td { (ago(st.last_seen)) @if st.pushes > 0 { " (" (st.pushes) " total)" } }
+                            td { (st.aux_found) "/" (st.aux_accepted) }
+                            td.err { (st.last_error.unwrap_or_default()) }
+                            td {
+                                button data-on:click={ "@get('/admin/hook-form/" (c.id) "')" } { "edit" } " "
+                                button data-on:click={ "confirm('delete hook " (c.id) "?') && @delete('/admin/hooks/" (c.id) "')" } { "delete" }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Adds a hook, or edits the one given.
+pub fn hook_form(hook: Option<&HookConfig>) -> Html {
+    let default = HookConfig::default();
+    let c = hook.unwrap_or(&default);
+    html! {
+        form #hook-form data-on:submit="@post('/admin/hooks', {contentType: 'form'})" {
+            h3 { @match hook { Some(h) => { "edit hook " (h.id) }, None => "add hook" } }
+            input type="hidden" name="id" value=(hook.map(|h| h.id.to_string()).unwrap_or_default());
+            "name " input name="name" size="12" value=(c.name);
+            " token " input name="token" size="34" placeholder="blank: generate / keep" value=(c.token);
+            " vote slots " input name="vote_slots" size="6" placeholder="1,2"
+                value=(c.vote_slots.iter().map(u8::to_string).collect::<Vec<_>>().join(","));
+            " " label { input type="checkbox" name="enabled" checked[c.enabled]; " enabled" }
+            " " label { input type="checkbox" name="merge_mine" checked[c.merge_mine]; " merge-mine" }
+            " " button { "save" }
+            " " button type="button" data-on:click="@get('/admin/hook-form')" { "clear" }
+        }
+    }
+}
+
+/// Each slot's policy, the vote the current job casts (and who asked for it), and the live
+/// candidates from the node's `drivechain_info`.
+pub fn votes(app: &App, info: &Result<Value, String>) -> Html {
+    let policies = app.config.read().unwrap().slots.clone();
+    let job = app.current_job();
+    html! {
+        section #votes {
+            h2 { "drivechain votes" }
+            @if let Err(e) = info { p.err { (e) } }
+            table {
+                tr { th { "slot" } th { "balance" } th { "candidates" } th { "policy" } th { "current job casts" } }
+                @for (i, policy) in policies.iter().enumerate() {
+                    @let slot = info.as_ref().ok().map(|v| &v["slots"][i]);
+                    @let (mode, bundle) = match policy {
+                        SlotPolicy::Hook => ("hook", ""),
+                        SlotPolicy::Abstain => ("abstain", ""),
+                        SlotPolicy::Down => ("down", ""),
+                        SlotPolicy::Up { bundle } => ("up", bundle.as_str()),
+                    };
+                    tr {
+                        td { (i) }
+                        td { @if let Some(b) = slot.and_then(|s| s["balance"].as_u64()) { (xsl(b)) } }
+                        td { (candidates(slot.and_then(|s| s["candidates"].as_array()))) }
+                        td {
+                            form data-on:submit={ "@put('/admin/votes/" (i) "', {contentType: 'form'})" } {
+                                select name="mode" {
+                                    @for m in ["hook", "abstain", "down", "up"] {
+                                        option selected[m == mode] { (m) }
+                                    }
+                                }
+                                br;
+                                "bundle " input name="bundle" size="20" placeholder="bundle id (hex)" value=(bundle);
+                                " " button { "set" }
+                            }
+                        }
+                        td {
+                            @if let Some(v) = job.as_ref().and_then(|j| j.votes.get(i)) {
+                                (vote_str(v)) br; small { "from " (v.source) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn candidates(cands: Option<&Vec<Value>>) -> Html {
+    let Some(cands) = cands.filter(|c| !c.is_empty()) else {
+        return html! {};
+    };
+    let amount = |v: &Value| xsl(v["amount"].as_u64().unwrap_or(0));
+    html! {
+        table {
+            tr { th { "#" } th { "bundle" } th { "pays" } th { "bond back" } th { "votes" } }
+            @for c in cands {
+                @let receivers = c["receivers"].as_array().cloned().unwrap_or_default();
+                tr {
+                    td { (c["index"]) }
+                    td { (h(c["bundle"].as_str().unwrap_or_default())) }
+                    td {
+                        (amount(c)) " XSL to " (receivers.len()) ": "
+                        @for r in &receivers {
+                            code { (r["receiver"].as_str().unwrap_or_default()) } " " (amount(r)) br;
+                        }
+                    }
+                    td {
+                        @if c["bond"].is_null() { "none" } @else {
+                            (amount(&c["bond"])) " to " code { (c["bond"]["receiver"].as_str().unwrap_or_default()) }
+                        }
+                    }
+                    td { (c["votes"]) }
+                }
+            }
+        }
+    }
+}
+
+pub fn blocks(app: &App) -> Html {
+    let ledger = app.ledger.lock().unwrap();
+    html! {
+        section #blocks {
+            h2 { "blocks found" }
+            @if ledger.blocks.is_empty() { (none()) }
+            @for b in ledger.blocks.iter().rev().take(200) {
+                details id={ "block-" (b.id) } data-preserve-attr="open" {
+                    summary {
+                        "height " (b.height) " " (h(&b.hash)) " — " (format!("{:?}", b.status).to_lowercase())
+                        @if !b.submit_ok { " (submit failed)" }
+                        ", " (b.confirmations) " conf, " (xsl(b.reward_total)) " XSL, found by "
+                        code { (b.finder) } " " (ago(b.found_at))
+                    }
+                    @if let Some(e) = &b.submit_error { p.err { (e) } }
+                    p {
+                        "coinbase " (h(&b.coinbase_txid)) ", distributed " (xsl(b.distributed))
+                        ", fee " (xsl(b.fee_grains)) ", effort " (format!("{:.1}", b.effort_pct)) "%"
+                    }
+                    @if let Some(root) = &b.aux_root {
+                        p { "aux root " (h(root)) ", P " (h(b.miner_pk.as_deref().unwrap_or_default())) }
+                        (aux_table(&b.aux))
+                    }
+                    (outputs_table(&b.outputs))
+                    table {
+                        tr { th { "miner" } th { "credit XSL" } }
+                        @for (miner, credit) in &b.credits {
+                            tr { td { code { (miner) } } td { (xsl(*credit)) } }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Every commitment output the pool ever created, with the preimage needed to spend it tucked
+/// away per row.
+pub fn commitments(app: &App) -> Html {
+    let ledger = app.ledger.lock().unwrap();
+    let rows: Vec<_> = ledger
+        .blocks
+        .iter()
+        .rev()
+        .flat_map(|b| {
+            b.outputs
+                .iter()
+                .filter(|o| o.kind == OutputKind::Commitment)
+                .map(move |o| (b, o))
+        })
+        .collect();
+    html! {
+        section #commitments {
+            h2 { "commitment outputs" }
+            p { button data-on:click="@post('/admin/sweep')" { "sweep mature commitments to reward address" } }
+            @if rows.is_empty() { (none()) } @else {
+                table {
+                    tr { th { "outpoint" } th { "block" } th { "XSL" } th { "address" } th { "state" } th { "preimage" } }
+                    @for (b, o) in rows {
+                        tr {
+                            td { (b.height) ":0:" (o.index) }
+                            td { (format!("{:?}", b.status).to_lowercase()) }
+                            td { (xsl(o.amount)) }
+                            td { code { (o.address) } }
+                            td { @if o.unspent.is_none() && o.swept_by.is_none() { "unconfirmed" } @else { (output_state(o)) } }
+                            td {
+                                details id={ "commit-" (b.id) "-" (o.index) } data-preserve-attr="open" {
+                                    summary { "aux root " (h(b.aux_root.as_deref().unwrap_or_default())) }
+                                    "pubkeys (sorted)" br;
+                                    @for k in &o.pubkeys { (h(k)) br; }
+                                    "committed blocks" br;
+                                    @for a in &b.aux { (a.hook_name) " " (h(&a.block_hash)) br; }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn aux_blocks(app: &App) -> Html {
+    let ledger = app.ledger.lock().unwrap();
+    html! {
+        section #aux {
+            h2 { "aux blocks" }
+            @if ledger.aux_blocks.is_empty() { (none()) } @else {
+                table {
+                    tr {
+                        th { "when" } th { "chain" } th { "aux block" } th { "scruple height" } th { "header" }
+                        th { "finder" } th { "accepted" } th { "response" }
+                    }
+                    @for r in ledger.aux_blocks.iter().rev().take(200) {
+                        tr {
+                            td { (ago(r.found_at)) }
+                            td { (r.hook_name) }
+                            td { (h(&r.aux_block_hash)) }
+                            td { (r.scruple_height) @if r.also_scruple_block { " (also a scruple block)" } }
+                            td { (h(&r.header_hash)) }
+                            td { code { (r.finder) } }
+                            td { (match r.accepted { None => "pending", Some(true) => "yes", Some(false) => "no" }) }
+                            td { (r.response) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn accounts(app: &App) -> Html {
+    let ledger = app.ledger.lock().unwrap();
+    html! {
+        section #accounts {
+            h2 { "accounts" }
+            @if ledger.accounts.is_empty() { (none()) } @else {
+                table {
+                    tr {
+                        th { "address" } th { "immature" } th { "pending" } th { "paid" } th { "shares ok/bad" }
+                        th { "PPLNS" } th { "blocks" } th { "seen" }
+                    }
+                    @for (addr, a) in &ledger.accounts {
+                        tr {
+                            td { code { (addr) } }
+                            td { (xsl(a.immature)) }
+                            td { (xsl(a.pending)) }
+                            td { (xsl(a.paid)) }
+                            td { (a.accepted_shares) "/" (a.rejected_shares) }
+                            td { (format!("{:.2}%", ledger.pplns.share_of(addr) * 100.0)) }
+                            td { (a.blocks_found) }
+                            td { (ago(a.last_seen)) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn workers(app: &App) -> Html {
+    let mut workers: Vec<_> = app.workers.lock().unwrap().values().cloned().collect();
+    workers.sort_by_key(|w| w.id);
+    html! {
+        section #workers {
+            h2 { "workers" }
+            @if workers.is_empty() { (none()) } @else {
+                table {
+                    tr {
+                        th { "id" } th { "address" } th { "worker" } th { "agent" } th { "reported" } th { "diff" }
+                        th { "best" } th { "ok/bad" } th { "last share" }
+                    }
+                    @for w in &workers {
+                        tr {
+                            td { (w.id) }
+                            td { code { (w.address) } }
+                            td { (w.worker) }
+                            td { (w.agent) }
+                            td { (fmt_hps(w.reported_hps)) }
+                            td { (w.difficulty) }
+                            td { (w.best_difficulty) }
+                            td { (w.accepted) "/" (w.rejected) }
+                            td { (ago(w.last_share)) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn payouts(app: &App) -> Html {
+    let ledger = app.ledger.lock().unwrap();
+    html! {
+        section #payouts {
+            h2 { "payouts" }
+            p { button data-on:click="@post('/admin/payouts/run')" { "run payouts now" } }
+            @if ledger.payouts.is_empty() { (none()) } @else {
+                table {
+                    tr { th { "id" } th { "kind" } th { "txid" } th { "XSL" } th { "fee" } th { "recipients" } th { "when" } }
+                    @for p in ledger.payouts.iter().rev().take(200) {
+                        tr {
+                            td { (p.id) }
+                            td { (p.kind) }
+                            td { (h(&p.txid)) }
+                            td { (xsl(p.total)) }
+                            td { (p.fee) }
+                            td { (p.recipients.len()) }
+                            td { (ago(p.timestamp)) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// What the pool was started with, as opposed to the settings it can change.
+fn info(app: &App) -> Html {
+    html! {
+        section {
+            h2 { "node and keys" }
+            table {
+                tr { th { "node" } td { (app.node.rpc) } }
+                tr { th { "data dir" } td { (app.data_dir.display().to_string()) } }
+                tr { th { "merge-mining key P" } td { code { (hex::encode(app.mm_pk)) } } }
+            }
+        }
+    }
+}
+
+pub fn settings_form(s: &Settings) -> Html {
+    let fields = serde_json::to_value(s).unwrap();
+    html! {
+        form #settings-form data-on:submit="@post('/admin/settings', {contentType: 'form'})" {
+            h2 { "settings" }
+            table {
+                @for (k, v) in fields.as_object().into_iter().flatten() {
+                    tr {
+                        th { (k) }
+                        td {
+                            @match v {
+                                Value::Bool(b) => input type="checkbox" name=(k) checked[*b];,
+                                Value::String(s) => input name=(k) size="40" value=(s);,
+                                v => input name=(k) size="40" value=(v.to_string());,
+                            }
+                        }
+                    }
+                }
+            }
+            button { "save settings" }
+        }
+    }
+}
