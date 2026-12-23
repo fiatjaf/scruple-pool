@@ -18,6 +18,8 @@ pub struct Settings {
     pub payout_interval_secs: u64,
     pub payout_fee_rate: u64,
     pub payouts_enabled: bool,
+    /// Smallest payment of a sidechain's coins to a miner.
+    pub min_sidechain_payout_grains: u64,
     /// PPLNS window, as a multiple of the network difficulty.
     pub pplns_factor: f64,
     pub start_difficulty: u64,
@@ -48,6 +50,7 @@ impl Default for Settings {
             payout_interval_secs: 600,
             payout_fee_rate: 1,
             payouts_enabled: true,
+            min_sidechain_payout_grains: 1_000,
             pplns_factor: 2.0,
             start_difficulty: 1_000,
             min_difficulty: 1,

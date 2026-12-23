@@ -548,6 +548,7 @@ fn found_aux(
         "[aux] {} block {} on scruple header {}",
         leaf.hook_name, leaf.block_hash, job.height
     );
+    let mut ledger = app.ledger.lock().unwrap();
     let record = AuxBlockRecord {
         id: 0,
         found_at: now_unix_secs(),
@@ -563,11 +564,14 @@ fn found_aux(
         accepted: None,
         response: String::new(),
         proof_hex: hex::encode(proof.to_bytes()),
+        split: ledger.pplns.snapshot(),
+        shared: false,
     };
-    if let Err(e) = app.ledger.lock().unwrap().save_aux(record) {
+    if let Err(e) = ledger.save_aux(record) {
         eprintln!("[aux] {e}");
         return;
     }
+    drop(ledger);
     app.hooks.lock().unwrap()[leaf.hook_id as usize].aux_found += 1;
     app.proofs.notify_waiters();
 }

@@ -135,7 +135,7 @@ A proof means the hash met `target_bits`. It can also have met scruple's target,
 
 ## `POST /mm/v1/proofs/<id>/result`
 
-Optional. Called by the **sidechain node** after it processes a proof from `GET /mm/v1/proofs`, to tell the pool what became of that proof for the admin's records:
+Called by the **sidechain node** after it processes a proof from `GET /mm/v1/proofs`, to tell the pool what became of that proof. It is optional, but the pool only shares a sidechain's coins with its miners for proofs reported as accepted:
 
 ```json
 { "accepted": true, "reason": "new tip" }
@@ -145,6 +145,6 @@ The first answer for a proof stands, and later ones are ignored.
 
 ## Reference implementation
 
-`sidechain-core` in the `sidechains` workspace speaks this protocol with `toychain node ... --pool http://pool:8334 --pool-token <token> --pool-account <account>`. `--pool-token` is the hook token from the pool admin; `--pool` is the pool's base URL. Block fees go to `--pool-account`.
+`sidechain-core` in the `sidechains` workspace speaks this protocol with `toychain node ... --pool http://pool:8334 --pool-token <token> --pool-account <account>`. `--pool-token` is the hook token from the pool admin; `--pool` is the pool's base URL. Block fees go to `--pool-account`, which should be the pool's account for that slot (see "sharing merge-mining profits" in README.md).
 
 As the client, `toychain node` calls all three endpoints: it pushes its next candidate and its slot vote to `POST /mm/v1/work` every second when they change, and every 10 s otherwise; it long-polls `GET /mm/v1/proofs`; and it reports each proof with `POST /mm/v1/proofs/<id>/result`. The vote is up on the candidate whose bundle is the chain's next one (its oldest pending withdrawals), down if candidates exist but none is, and abstain otherwise. It publishes the blocks the proofs complete.

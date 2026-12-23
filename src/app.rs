@@ -21,6 +21,7 @@ use crate::config::{PoolConfig, SlotPolicy};
 use crate::hooks::{HookVote, Work};
 use crate::ledger::{AuxLeaf, CoinbaseOutput, Ledger, OutputKind};
 use crate::node::Node;
+use crate::sidechains::SideSeeds;
 
 /// What the pool knows about a hook beyond its configuration.
 #[derive(Debug, Clone, Default, Serialize)]
@@ -126,6 +127,14 @@ pub struct App {
     /// Serializes wallet use (payouts) so two batches never pick the same coins.
     pub wallet_lock: tokio::sync::Mutex<()>,
     pub last_error: Mutex<Option<String>>,
+    /// What the pool's keys on the sidechains come from, when the wallet has a seed.
+    pub side_seeds: Option<SideSeeds>,
+    /// By slot: the pool's account, as its payout script last said.
+    pub side_accounts: Mutex<[Option<String>; SLOTS]>,
+    /// By slot: how the last round of sidechain payouts went.
+    pub side_status: Mutex<[String; SLOTS]>,
+    /// Serializes sidechain payout rounds.
+    pub side_lock: tokio::sync::Mutex<()>,
 }
 
 /// 1-in-N difficulty of a compact target.

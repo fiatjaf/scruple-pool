@@ -25,6 +25,7 @@ use serde_json::{json, Value};
 use crate::app::App;
 use crate::config::{HookConfig, PoolConfig, Settings, SlotPolicy};
 use crate::payouts;
+use crate::sidechains;
 use crate::views::{self, Tab};
 use crate::web::ct_eq;
 
@@ -47,6 +48,8 @@ pub fn router() -> Router<Arc<App>> {
         .route("/admin/votes/{slot}", put(set_vote))
         .route("/admin/sweep", post(sweep))
         .route("/admin/payouts/run", post(run_payouts))
+        .route("/admin/sidechains/run", post(run_sidechains))
+        .route("/admin/sidechains/{id}/{outcome}", post(settle_sidechain))
 }
 
 /// Whether the request carries the admin cookie. The cookie holds the token hex-encoded, so
@@ -146,7 +149,7 @@ async fn render(app: &App, tab: Tab) -> Vec<Html> {
         }
         Tab::Blocks => vec![views::blocks(app), views::commitments(app)],
         Tab::Miners => vec![views::accounts(app), views::workers(app)],
-        Tab::Payouts => vec![views::payouts(app)],
+        Tab::Payouts => vec![views::payouts(app), views::sidechains(app)],
         Tab::Settings => vec![],
     }
 }
@@ -334,6 +337,34 @@ async fn sweep(State(app): AppState, headers: HeaderMap) -> Html {
         };
     app.admin_changed.send_replace(());
     views::flash(res)
+}
+
+async fn run_sidechains(State(app): AppState, headers: HeaderMap) -> Html {
+    guard!(app, headers);
+    sidechains::run_all(&app).await;
+    views::flash(Ok("sidechain payouts ran, see each slot's result".into()))
+}
+
+/// The admin found out whether a payment the script wasn't sure about was sent.
+async fn settle_sidechain(
+    State(app): AppState,
+    headers: HeaderMap,
+    Path((id, outcome)): Path<(u64, String)>,
+) -> Html {
+    guard!(app, headers);
+    // Not while a round is running: the payment could be the one being sent.
+    let _guard = app.side_lock.lock().await;
+    let res = match outcome.as_str() {
+        "sent" => Ok(true),
+        "unsent" => Ok(false),
+        o => Err(format!("unknown outcome {o:?}")),
+    }
+    .and_then(|sent| {
+        let mut ledger = app.ledger.lock().unwrap();
+        ledger.end_side_payout(id, Some(sent), None)
+    });
+    app.admin_changed.send_replace(());
+    views::flash(res.map(|_| format!("sidechain payout {id} marked {outcome}")))
 }
 
 async fn run_payouts(State(app): AppState, headers: HeaderMap) -> Html {

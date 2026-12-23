@@ -9,6 +9,7 @@ mod ledger;
 mod miner;
 mod node;
 mod payouts;
+mod sidechains;
 mod tasks;
 mod views;
 mod web;
@@ -29,10 +30,12 @@ use crate::app::App;
 use crate::config::PoolConfig;
 use crate::ledger::Ledger;
 use crate::node::Node;
+use crate::sidechains::SideSeeds;
 
 #[derive(Parser)]
 #[command(
-    about = "scruple-pool-v1 mining pool with merge-mining and drivechain voting through sidechain hooks"
+    about = "scruple-pool-v1 mining pool with merge-mining and drivechain voting through sidechain hooks",
+    after_help = "Miners: `scruple-pool sign-account --help` registers where to get sidechain coins."
 )]
 struct Cli {
     /// mainnet, testnet or devnet
@@ -121,14 +124,18 @@ async fn run(cli: Cli) -> Result<(), String> {
     };
 
     let wallet_pass = std::env::var("SCRUPLE_POOL_WALLET_PASSPHRASE").ok();
-    let wallet_address = match &cli.wallet {
+    let (wallet_address, side_seeds) = match &cli.wallet {
         Some(p) => {
             let w = Wallet::load(p, wallet_pass.as_deref()).map_err(|e| format!("wallet: {e}"))?;
             let k = w.keys.first().ok_or("wallet has no keys")?;
             let (v, h, _) = parse_address_for_network(&k.address, network)?;
-            Some(scruple::crypto::format_address_bech32m(network, v, &h))
+            let seed = w.master_seed_bytes().map_err(|e| format!("wallet: {e}"))?;
+            (
+                Some(scruple::crypto::format_address_bech32m(network, v, &h)),
+                seed.map(|s| SideSeeds::derive(&s)),
+            )
         }
-        None => None,
+        None => (None, None),
     };
 
     let node = Node {
@@ -175,12 +182,17 @@ async fn run(cli: Cli) -> Result<(), String> {
         hashrate_history: Mutex::new(Default::default()),
         wallet_lock: tokio::sync::Mutex::new(()),
         last_error: Mutex::new(None),
+        side_seeds,
+        side_accounts: Mutex::new(Default::default()),
+        side_status: Mutex::new(Default::default()),
+        side_lock: tokio::sync::Mutex::new(()),
     });
 
     tokio::spawn(app::job_loop(app.clone()));
     tokio::spawn(tasks::tracker_loop(app.clone()));
     tokio::spawn(tasks::stats_loop(app.clone()));
     tokio::spawn(payouts::payout_loop(app.clone()));
+    tokio::spawn(sidechains::payout_loop(app.clone()));
 
     let listener = tokio::net::TcpListener::bind(&cli.listen)
         .await
@@ -208,6 +220,18 @@ async fn run(cli: Cli) -> Result<(), String> {
 
 #[tokio::main]
 async fn main() {
+    // Run by miners, so it needs none of the pool's arguments.
+    if std::env::args().nth(1).as_deref() == Some("sign-account") {
+        let args = sidechains::SignAccount::parse_from(std::env::args().skip(1));
+        match sidechains::sign_account(&args) {
+            Ok(json) => println!("{json}"),
+            Err(e) => {
+                eprintln!("error: {e}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
     if let Err(e) = run(Cli::parse()).await {
         eprintln!("error: {e}");
         std::process::exit(1);

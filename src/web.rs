@@ -18,6 +18,7 @@ use crate::app::{bits_work, App};
 use crate::config::HookConfig;
 use crate::hooks::{ProofResult, WirePush};
 use crate::ledger::{BlockStatus, OutputKind};
+use crate::sidechains::{self, Registration};
 use crate::{admin, miner};
 
 type AppState = State<Arc<App>>;
@@ -31,6 +32,8 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/v1/blocks", get(public_blocks))
         .route("/api/v1/payouts", get(public_payouts))
         .route("/api/v1/miner/{addr}", get(miner))
+        .route("/api/v1/miner/{addr}/sidechain", post(register_sidechain))
+        .route("/api/v1/sidechains", get(sidechain_list))
         .route("/mm/v1/work", post(mm_work))
         .route("/mm/v1/proofs", get(mm_proofs))
         .route("/mm/v1/proofs/{id}/result", post(mm_result))
@@ -246,11 +249,43 @@ async fn miner(State(app): AppState, Path(addr): Path<String>) -> Json<Value> {
             "best_difficulty": a.best_difficulty,
             "blocks_found": a.blocks_found,
             "last_seen": a.last_seen,
+            "sidechains": a.sidechains,
         },
         "active_workers": worker_summaries(&app, Some(&addr)),
         "estimated_pplns_share_pct": share * 100.0,
         "estimated_next_block_grains": next,
     }))
+}
+
+/// The sidechains being merge-mined, whose chain ids miners register accounts for.
+async fn sidechain_list(State(app): AppState) -> Json<Value> {
+    let states = app.hooks.lock().unwrap();
+    Json(Value::Array(
+        states
+            .iter()
+            .enumerate()
+            .filter_map(|(slot, st)| {
+                let w = st.work.as_ref()?;
+                Some(json!({
+                    "slot": slot,
+                    "name": w.name,
+                    "chain_id": hex::encode(w.chain_id),
+                }))
+            })
+            .collect(),
+    ))
+}
+
+/// A miner says, signed with its scruple key, which account gets its coins on a sidechain.
+async fn register_sidechain(
+    State(app): AppState,
+    Path(addr): Path<String>,
+    Json(r): Json<Registration>,
+) -> Response {
+    match sidechains::register(&app, &addr, r).await {
+        Ok(()) => Json(json!({ "ok": true })).into_response(),
+        Err(e) => err(StatusCode::BAD_REQUEST, e),
+    }
 }
 
 // ---------------------------------------------------------------------------------------------

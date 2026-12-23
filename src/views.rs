@@ -9,7 +9,7 @@ use serde_json::Value;
 
 use crate::app::{bits_work, App, SlotVote};
 use crate::config::{Settings, SlotPolicy};
-use crate::ledger::{AuxLeaf, BlockStatus, CoinbaseOutput, OutputKind};
+use crate::ledger::{AuxLeaf, BlockStatus, CoinbaseOutput, OutputKind, SidePayoutStatus};
 
 const CSS: &str = r#"
   body { font-family: sans-serif; max-width: 1100px; margin: 0 auto; padding: 8px 16px; }
@@ -191,7 +191,10 @@ pub fn page(app: &App) -> Html {
                                 (placeholder("accounts"))
                                 (placeholder("workers"))
                             }
-                            Tab::Payouts => (placeholder("payouts")),
+                            Tab::Payouts => {
+                                (placeholder("payouts"))
+                                (placeholder("sidechains"))
+                            }
                             Tab::Settings => {
                                 (info(app))
                                 (settings_form(&cfg.settings))
@@ -684,6 +687,76 @@ pub fn payouts(app: &App) -> Html {
                             td { (p.fee) }
                             td { (p.recipients.len()) }
                             td { (ago(p.timestamp)) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The pool's account on each slot's sidechain, what it owes there, and the payments made.
+pub fn sidechains(app: &App) -> Html {
+    let states = app.hooks.lock().unwrap().clone();
+    let accounts = app.side_accounts.lock().unwrap().clone();
+    let status = app.side_status.lock().unwrap().clone();
+    let ledger = app.ledger.lock().unwrap();
+    html! {
+        section #sidechains {
+            h2 { "sidechain payouts" }
+            p { small {
+                "a sidechain's node must send its fees to the pool account of its slot (" code { "--pool-account" }
+                "). The slot's payout script makes that account from the wallet's seed, and pays miners from it."
+            } }
+            @match &app.side_seeds {
+                None => p.err { "needs --wallet, with a wallet that has a seed" },
+                Some(_) => {
+                    table {
+                        tr {
+                            th { "slot" } th { "sidechain" } th { "pool account" } th { "script" } th { "owed" }
+                            th { "of it, to miners without an account" } th { "last run" }
+                        }
+                        @for (i, st) in states.iter().enumerate() {
+                            @let chain = st.work.as_ref().map(|w| hex::encode(w.chain_id)).unwrap_or_default();
+                            @let owed = ledger.accounts.values().filter_map(|a| a.sidechains.get(&chain));
+                            @let script = crate::sidechains::script_path(app, i);
+                            tr {
+                                td { (i) }
+                                td { @if let Some(w) = &st.work { (w.name) } }
+                                td { code { (accounts[i].as_deref().unwrap_or_default()) } }
+                                td { code { (script.display()) } @if !script.exists() { " (missing)" } }
+                                td { (owed.clone().map(|s| s.pending).sum::<u64>()) }
+                                td { (owed.filter(|s| s.account.is_none()).map(|s| s.pending).sum::<u64>()) }
+                                td { (status[i]) }
+                            }
+                        }
+                    }
+                    p { button data-on:click="@post('/admin/sidechains/run')" { "run sidechain payouts now" } }
+                }
+            }
+            @if !ledger.side_payouts.is_empty() {
+                table {
+                    tr {
+                        th { "id" } th { "chain" } th { "miner" } th { "account" } th { "grains" } th { "when" }
+                        th { "status" } th { "script said" }
+                    }
+                    @for p in ledger.side_payouts.iter().rev().take(200) {
+                        tr {
+                            td { (p.id) }
+                            td { (h(&p.chain_id)) }
+                            td { (h(&p.address)) }
+                            td { (h(&p.account)) }
+                            td { (p.amount) }
+                            td { (ago(p.timestamp)) }
+                            td {
+                                @if p.status == SidePayoutStatus::Sent { "sent" } @else {
+                                    "unknown: check the sidechain, it was "
+                                    button data-on:click={ "@post('/admin/sidechains/" (p.id) "/sent')" } { "sent" }
+                                    " "
+                                    button data-on:click={ "@post('/admin/sidechains/" (p.id) "/unsent')" } { "not sent" }
+                                }
+                            }
+                            td { (p.note) }
                         }
                     }
                 }
