@@ -138,14 +138,10 @@ struct StreamSignals {
 async fn render(app: &App, tab: Tab) -> Vec<Html> {
     match tab {
         Tab::Status => vec![views::overview(app)],
-        Tab::Mining => vec![
-            views::template(app),
-            views::hooks(app),
-            views::aux_blocks(app),
-        ],
+        Tab::Mining => vec![views::template(app), views::aux_blocks(app)],
         Tab::Drivechain => {
             let info = app.node.call_async("drivechain_info", json!({})).await;
-            vec![views::votes(app, &info)]
+            vec![views::hooks(app), views::votes(app, &info)]
         }
         Tab::Blocks => vec![views::blocks(app), views::commitments(app)],
         Tab::Miners => vec![views::accounts(app), views::workers(app)],

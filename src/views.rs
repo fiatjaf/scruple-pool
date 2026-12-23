@@ -107,13 +107,6 @@ fn output_state(o: &CoinbaseOutput) -> String {
     }
 }
 
-fn vote_str(v: &SlotVote) -> String {
-    match &v.vote.bundle {
-        Some(b) if v.vote.vote == "up" => format!("up on bundle {}…", &b[..b.len().min(16)]),
-        _ => v.vote.vote.clone(),
-    }
-}
-
 fn none() -> Html {
     html! { p { i { "none" } } }
 }
@@ -179,10 +172,12 @@ pub fn page(app: &App) -> Html {
                             Tab::Status => (placeholder("overview")),
                             Tab::Mining => {
                                 (placeholder("template"))
-                                (placeholder("hooks"))
                                 (placeholder("aux"))
                             }
-                            Tab::Drivechain => (placeholder("votes")),
+                            Tab::Drivechain => {
+                                (placeholder("hooks"))
+                                (placeholder("votes"))
+                            }
                             Tab::Blocks => {
                                 (placeholder("blocks"))
                                 (placeholder("commitments"))
@@ -420,19 +415,40 @@ pub fn hooks(app: &App) -> Html {
     }
 }
 
-/// Each slot's policy, the vote the current job casts (and who asked for it), and the live
-/// candidates from the node's `drivechain_info`.
+/// Peg-out proposals and how the pool votes on them: everything about the proposals comes from
+/// the node's `drivechain_info`.
 pub fn votes(app: &App, info: &Result<Value, String>) -> Html {
-    let policies = app.config.read().unwrap().slots.clone();
+    let (policies, hooks) = {
+        let c = app.config.read().unwrap();
+        (c.slots.clone(), c.hooks.clone())
+    };
+    let states = app.hooks.lock().unwrap().clone();
+    let names: Vec<String> = hooks
+        .iter()
+        .zip(&states)
+        .map(|(h, st)| match &st.work {
+            Some(w) if h.name.is_empty() => w.name.clone(),
+            _ => h.name.clone(),
+        })
+        .collect();
     let job = app.current_job();
+    let cast = job.as_ref().map_or(&[][..], |j| &j.votes);
+    let height = job.as_ref().map(|j| j.height);
     html! {
         section #votes {
-            h2 { "drivechain votes" }
-            @if let Err(e) = info { p.err { (e) } }
+            h2 { "peg-out proposals" }
+            @match info {
+                Err(e) => p.err { "asking the scruple node: " (e) },
+                Ok(info) => (proposals(info, &names, cast, height)),
+            }
+            h2 { "how we vote" }
+            p { small {
+                "each block we mine casts one vote per slot. \"hook\" lets the slot's sidechain node decide; "
+                "anything else overrides it."
+            } }
             table {
-                tr { th { "slot" } th { "balance" } th { "candidates" } th { "policy" } th { "current job casts" } }
+                tr { th { "slot" } th { "sidechain" } th { "holds" } th { "policy" } th { "voting now" } }
                 @for (i, policy) in policies.iter().enumerate() {
-                    @let slot = info.as_ref().ok().map(|v| &v["slots"][i]);
                     @let (mode, bundle) = match policy {
                         SlotPolicy::Hook => ("hook", ""),
                         SlotPolicy::Abstain => ("abstain", ""),
@@ -441,8 +457,12 @@ pub fn votes(app: &App, info: &Result<Value, String>) -> Html {
                     };
                     tr {
                         td { (i) }
-                        td { @if let Some(b) = slot.and_then(|s| s["balance"].as_u64()) { (xsl(b)) } }
-                        td { (candidates(slot.and_then(|s| s["candidates"].as_array()))) }
+                        td { (names[i]) }
+                        td {
+                            @if let Some(b) = info.as_ref().ok().and_then(|v| v["slots"][i]["balance"].as_u64()) {
+                                (xsl(b)) " XSL"
+                            }
+                        }
                         td {
                             form data-on:submit={ "@put('/admin/votes/" (i) "', {contentType: 'form'})" } {
                                 select name="mode" {
@@ -455,11 +475,7 @@ pub fn votes(app: &App, info: &Result<Value, String>) -> Html {
                                 " " button { "set" }
                             }
                         }
-                        td {
-                            @if let Some(v) = job.as_ref().and_then(|j| j.votes.get(i)) {
-                                (vote_str(v)) br; small { "from " (v.source) }
-                            }
-                        }
+                        td { @if let Some(v) = cast.get(i) { (vote_meaning(v)) } }
                     }
                 }
             }
@@ -467,32 +483,123 @@ pub fn votes(app: &App, info: &Result<Value, String>) -> Html {
     }
 }
 
-fn candidates(cands: Option<&Vec<Value>>) -> Html {
-    let Some(cands) = cands.filter(|c| !c.is_empty()) else {
-        return html! {};
-    };
-    let amount = |v: &Value| xsl(v["amount"].as_u64().unwrap_or(0));
+/// A slot's vote in words, and who decided it.
+fn vote_meaning(v: &SlotVote) -> Html {
     html! {
-        table {
-            tr { th { "#" } th { "bundle" } th { "pays" } th { "bond back" } th { "votes" } }
-            @for c in cands {
-                @let receivers = c["receivers"].as_array().cloned().unwrap_or_default();
-                tr {
-                    td { (c["index"]) }
-                    td { (h(c["bundle"].as_str().unwrap_or_default())) }
-                    td {
-                        (amount(c)) " XSL to " (receivers.len()) ": "
-                        @for r in &receivers {
-                            code { (r["receiver"].as_str().unwrap_or_default()) } " " (amount(r)) br;
+        @match (v.vote.vote.as_str(), &v.vote.bundle) {
+            ("up", Some(b)) => { "for " (h(b)) ", against the slot's others" }
+            ("down", _) => "against all of the slot's proposals",
+            _ => "abstaining",
+        }
+        br;
+        small {
+            @match v.source.as_str() {
+                "none" => "the sidechain's node isn't telling us how to vote",
+                "manual" => "set by the policy",
+                s => { "decided by " (s) }
+            }
+        }
+    }
+}
+
+/// Every peg-out the node knows of, by how far along it is: approved, being voted on, and
+/// announced but not in the drivechain state yet. `height` is that of the block being mined.
+fn proposals(info: &Value, names: &[String], cast: &[SlotVote], height: Option<u64>) -> Html {
+    let list = |v: &Value| v.as_array().cloned().unwrap_or_default();
+    let num = |v: &Value| v.as_u64().unwrap_or(0);
+    let threshold = num(&info["threshold"]);
+    let vote = |slot: u64| cast.get(slot as usize).map(|v| &v.vote);
+    let backed = |slot: u64, bundle: &Value| {
+        vote(slot).is_some_and(|v| v.vote == "up" && v.bundle.as_deref() == bundle.as_str())
+    };
+    let row = |slot: u64, p: &Value, state: Html, ours: Html| {
+        let receivers = list(&p["receivers"]);
+        html! {
+            tr {
+                td { (slot) " " (names.get(slot as usize).map_or("", |n| n)) }
+                td { (state) }
+                td {
+                    b { (xsl(num(&p["amount"]))) " XSL" } " to " (receivers.len())
+                    @if receivers.len() == 1 { " address" } @else { " addresses" }
+                    @for r in &receivers {
+                        br; (xsl(num(&r["amount"]))) " to " code { (r["receiver"].as_str().unwrap_or_default()) }
+                    }
+                    @if !p["bond"].is_null() {
+                        br; small {
+                            "plus the " (xsl(num(&p["bond"]["amount"]))) " bond back to "
+                            code { (p["bond"]["receiver"].as_str().unwrap_or_default()) }
                         }
                     }
-                    td {
-                        @if c["bond"].is_null() { "none" } @else {
-                            (amount(&c["bond"])) " to " code { (c["bond"]["receiver"].as_str().unwrap_or_default()) }
-                        }
-                    }
-                    td { (c["votes"]) }
                 }
+                td { (h(p["bundle"].as_str().unwrap_or_default())) }
+                td { (ours) }
+            }
+        }
+    };
+
+    let mut rows: Vec<Html> = Vec::new();
+    for p in list(&info["owed"]) {
+        let state = html! { b { "approved" } br; "to be paid by the next treasury tx" };
+        rows.push(row(num(&p["slot"]), &p, state, html! { "voting is over" }));
+    }
+    for s in list(&info["slots"]) {
+        let (slot, balance) = (num(&s["slot"]), num(&s["balance"]));
+        for p in list(&s["candidates"]) {
+            let votes = num(&p["votes"]);
+            let cost = num(&p["amount"]) + num(&p["bond"]["amount"]);
+            let state = html! {
+                b { "being voted on" } br;
+                (votes) " of " (threshold) " votes "
+                progress value=(votes) max=(threshold) {}
+                br;
+                @if votes >= threshold { "has the votes" } @else { (threshold - votes) " to go" }
+                @if let Some(deadline) = p["deadline"].as_u64() {
+                    ", "
+                    @if let Some(now) = height { (deadline.saturating_sub(now)) " blocks left " }
+                    "(ends at height " (deadline) ")"
+                }
+                @if cost > balance {
+                    br; span.err {
+                        "can't be paid for now: it costs " (xsl(cost)) " XSL and the slot holds " (xsl(balance))
+                    }
+                }
+            };
+            let ours = match vote(slot).map(|v| v.vote.as_str()) {
+                None => html! {},
+                Some("up") if backed(slot, &p["bundle"]) => html! { b { "for" } },
+                Some("up") => html! { b { "against" } br; small { "we back another bundle" } },
+                Some("down") => html! { b { "against" } },
+                Some(_) => html! { "abstaining" },
+            };
+            rows.push(row(slot, &p, state, ours));
+        }
+    }
+    // The live ones are already among the candidates.
+    for p in list(&info["proposals"]) {
+        if p["live"] == true {
+            continue;
+        }
+        let slot = num(&p["slot"]);
+        let state = html! {
+            b { "announced" } br; "voting starts when a miner who backs it includes it"
+        };
+        let ours = if backed(slot, &p["bundle"]) {
+            html! { b { "for" } br; small { "including it in our next block, if the slot has room" } }
+        } else {
+            html! { "not including it" }
+        };
+        rows.push(row(slot, &p, state, ours));
+    }
+    html! {
+        p { small {
+            "each asks to pay coins out of a sidechain's slot to scruple addresses. Miners vote with every block: "
+            "+1 for, -1 against. It is approved at " (threshold) " votes, within "
+            (num(&info["period_blocks"])) " blocks."
+        } }
+        @if rows.is_empty() { (none()) } @else {
+            table {
+                tr { th { "slot" } th { "state" } th { "pays" } th { "bundle" } th { "our vote" } }
+                @for r in &rows { (r) }
             }
         }
     }
@@ -800,5 +907,63 @@ pub fn settings_form(s: &Settings) -> Html {
             }
             button { "save settings" }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hooks::HookVote;
+    use serde_json::json;
+
+    fn text(info: &Value, vote: &str, bundle: Option<&str>) -> String {
+        let cast = SlotVote {
+            vote: HookVote {
+                slot: 0,
+                vote: vote.into(),
+                bundle: bundle.map(Into::into),
+            },
+            source: "toychain".into(),
+        };
+        proposals(info, &["toychain".into()], &[cast], Some(110)).into_string()
+    }
+
+    #[test]
+    fn proposals_show_their_state_and_our_vote() {
+        let p = |id: &str, more: Value| {
+            let mut v = json!({
+                "bundle": id, "amount": 500, "slot": 0,
+                "receivers": [{ "receiver": "addr", "amount": 500 }],
+                "bond": { "receiver": "refund", "amount": 100 },
+            });
+            v.as_object_mut()
+                .unwrap()
+                .extend(more.as_object().unwrap().clone());
+            v
+        };
+        let live = p("aa", json!({ "votes": 4, "height": 100, "deadline": 120 }));
+        let mut info = json!({
+            "threshold": 10, "period_blocks": 20,
+            "slots": [{ "slot": 0, "balance": 600, "candidates": [live] }],
+            "proposals": [p("aa", json!({ "live": true })), p("bb", json!({ "live": false }))],
+            "owed": [p("cc", json!({}))],
+        });
+        let t = text(&info, "up", Some("aa"));
+        assert!(t.contains("4 of 10 votes") && t.contains("6 to go, 10 blocks left"));
+        assert!(t.contains("<b>for</b>") && t.contains("not including it"));
+        // The announcement of a live one isn't shown again.
+        assert_eq!(t.matches("<b>announced</b>").count(), 1);
+        assert_eq!(t.matches("<b>approved</b>").count(), 1);
+        assert!(!t.contains("can't be paid"));
+
+        let t = text(&info, "up", Some("bb"));
+        assert!(
+            t.contains("we back another bundle") && t.contains("including it in our next block")
+        );
+        assert!(text(&info, "down", None).contains("<b>against</b>"));
+        assert!(text(&info, "abstain", None).contains("abstaining"));
+        // The bond has to fit in the balance too.
+        info["slots"][0]["balance"] = json!(599);
+        assert!(text(&info, "abstain", None).contains("can't be paid"));
     }
 }
