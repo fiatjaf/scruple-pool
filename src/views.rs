@@ -8,7 +8,7 @@ use scruple::types::TxAuth;
 use serde_json::Value;
 
 use crate::app::{bits_work, App, SlotVote};
-use crate::config::{HookConfig, Settings, SlotPolicy};
+use crate::config::{Settings, SlotPolicy};
 use crate::ledger::{AuxLeaf, BlockStatus, CoinbaseOutput, OutputKind};
 
 const CSS: &str = r#"
@@ -180,7 +180,6 @@ pub fn page(app: &App) -> Html {
                             Tab::Mining => {
                                 (placeholder("template"))
                                 (placeholder("hooks"))
-                                (hook_form(None))
                                 (placeholder("aux"))
                             }
                             Tab::Drivechain => (placeholder("votes")),
@@ -370,26 +369,32 @@ pub fn template(app: &App) -> Html {
     }
 }
 
+/// The hook of every slot, as one form: what the admin sets and what the sidechain pushed.
+/// Patching the section keeps unsaved edits, since Datastar only touches an input whose
+/// rendered value changed.
 pub fn hooks(app: &App) -> Html {
     let hooks = app.config.read().unwrap().hooks.clone();
     let states = app.hooks.lock().unwrap().clone();
     html! {
         section #hooks {
             h2 { "hooks" }
-            @if hooks.is_empty() { (none()) } @else {
+            p { small {
+                "one per drivechain slot: give a slot's token to the node of the sidechain pegged to it. "
+                "Blank a token and save to generate a new one."
+            } }
+            form data-on:submit="@post('/admin/hooks', {contentType: 'form'})" {
                 table {
                     tr {
-                        th { "id" } th { "name" } th { "token" } th { "on" } th { "vote slots" } th { "work" }
-                        th { "last push" } th { "aux found/accepted" } th { "error" } th {}
+                        th { "slot" } th { "name" } th { "token" } th { "enabled" } th { "merge-mine" } th { "work" }
+                        th { "last push" } th { "aux found/accepted" } th { "error" }
                     }
-                    @for c in &hooks {
-                        @let st = states.get(&c.id).cloned().unwrap_or_default();
+                    @for (i, (c, st)) in hooks.iter().zip(&states).enumerate() {
                         tr {
-                            td { (c.id) }
-                            td { (c.name) }
-                            td { code { (c.token) } }
-                            td { (if c.enabled { "yes" } else { "no" }) @if c.merge_mine { ", mm" } }
-                            td { (c.vote_slots.iter().map(u8::to_string).collect::<Vec<_>>().join(",")) }
+                            td { (i) }
+                            td { input name={ "name_" (i) } size="12" value=(c.name); }
+                            td { input.h name={ "token_" (i) } size="34" autocomplete="off" value=(c.token); }
+                            td { input type="checkbox" name={ "enabled_" (i) } checked[c.enabled]; }
+                            td { input type="checkbox" name={ "merge_mine_" (i) } checked[c.merge_mine]; }
                             td {
                                 @if let Some(w) = &st.work {
                                     (w.name) " " (h(&hex::encode(w.chain_id))) br;
@@ -402,35 +407,12 @@ pub fn hooks(app: &App) -> Html {
                             }
                             td { (ago(st.last_seen)) @if st.pushes > 0 { " (" (st.pushes) " total)" } }
                             td { (st.aux_found) "/" (st.aux_accepted) }
-                            td.err { (st.last_error.unwrap_or_default()) }
-                            td {
-                                button data-on:click={ "@get('/admin/hook-form/" (c.id) "')" } { "edit" } " "
-                                button data-on:click={ "confirm('delete hook " (c.id) "?') && @delete('/admin/hooks/" (c.id) "')" } { "delete" }
-                            }
+                            td.err { (st.last_error.as_deref().unwrap_or_default()) }
                         }
                     }
                 }
+                button { "save hooks" }
             }
-        }
-    }
-}
-
-/// Adds a hook, or edits the one given.
-pub fn hook_form(hook: Option<&HookConfig>) -> Html {
-    let default = HookConfig::default();
-    let c = hook.unwrap_or(&default);
-    html! {
-        form #hook-form data-on:submit="@post('/admin/hooks', {contentType: 'form'})" {
-            h3 { @match hook { Some(h) => { "edit hook " (h.id) }, None => "add hook" } }
-            input type="hidden" name="id" value=(hook.map(|h| h.id.to_string()).unwrap_or_default());
-            "name " input name="name" size="12" value=(c.name);
-            " token " input name="token" size="34" placeholder="blank: generate / keep" value=(c.token);
-            " vote slots " input name="vote_slots" size="6" placeholder="1,2"
-                value=(c.vote_slots.iter().map(u8::to_string).collect::<Vec<_>>().join(","));
-            " " label { input type="checkbox" name="enabled" checked[c.enabled]; " enabled" }
-            " " label { input type="checkbox" name="merge_mine" checked[c.merge_mine]; " merge-mine" }
-            " " button { "save" }
-            " " button type="button" data-on:click="@get('/admin/hook-form')" { "clear" }
         }
     }
 }

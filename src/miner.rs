@@ -568,8 +568,6 @@ fn found_aux(
         eprintln!("[aux] {e}");
         return;
     }
-    if let Some(st) = app.hooks.lock().unwrap().get_mut(&leaf.hook_id) {
-        st.aux_found += 1;
-    }
+    app.hooks.lock().unwrap()[leaf.hook_id as usize].aux_found += 1;
     app.proofs.notify_waiters();
 }

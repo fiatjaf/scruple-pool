@@ -3,7 +3,6 @@
 //! `AuxProof`s of shares that met their target.
 
 use scruple::crypto::Hash32;
-use scruple::drivechain::SLOTS;
 use scruple::pow::bits_to_target;
 use serde::{Deserialize, Serialize};
 
@@ -62,7 +61,8 @@ fn parse_hash(s: &str, what: &str) -> Result<Hash32, String> {
 }
 
 impl WirePush {
-    pub fn validate(self) -> Result<Work, String> {
+    /// Check a push from the hook of `slot`, which may only vote on that slot.
+    pub fn validate(self, slot: usize) -> Result<Work, String> {
         if self.protocol != PROTOCOL {
             return Err(format!(
                 "protocol {:?}, expected {PROTOCOL:?}",
@@ -70,17 +70,16 @@ impl WirePush {
             ));
         }
         bits_to_target(self.target_bits).map_err(|e| format!("target_bits: {e}"))?;
-        let mut seen = [false; SLOTS];
+        if self.votes.len() > 1 {
+            return Err("at most one vote, on the hook's own slot".into());
+        }
         for v in &self.votes {
-            if v.slot as usize >= SLOTS {
+            if v.slot as usize != slot {
                 return Err(format!(
-                    "vote on slot {}, slots are 0..{}",
-                    v.slot,
-                    SLOTS - 1
+                    "the sidechain votes on slot {}, but this is the token of slot {slot}: \
+                     use the token of slot {}",
+                    v.slot, v.slot
                 ));
-            }
-            if std::mem::replace(&mut seen[v.slot as usize], true) {
-                return Err(format!("slot {} voted twice", v.slot));
             }
             match v.vote.as_str() {
                 "down" | "abstain" => {}
@@ -135,7 +134,7 @@ mod tests {
             "votes": votes,
         }))
         .unwrap();
-        w.validate()
+        w.validate(1)
     }
 
     #[test]
@@ -147,6 +146,15 @@ mod tests {
         let old = serde_json::json!([{ "slot": 1, "vote": "up", "receiver": "x", "amount": 5 }]);
         assert!(push(old).is_err());
         assert!(push(serde_json::json!([{ "slot": 1, "vote": "up", "bundle": "abcd" }])).is_err());
-        assert!(push(serde_json::json!([{ "slot": 2, "vote": "down" }])).is_ok());
+        assert!(push(serde_json::json!([{ "slot": 1, "vote": "down" }])).is_ok());
+    }
+
+    #[test]
+    fn a_hook_only_votes_on_its_own_slot() {
+        assert!(push(serde_json::json!([])).is_ok());
+        let e = push(serde_json::json!([{ "slot": 3, "vote": "abstain" }])).unwrap_err();
+        assert!(e.contains("slot 3") && e.contains("slot 1"), "{e}");
+        let v = serde_json::json!({ "slot": 1, "vote": "down" });
+        assert!(push(serde_json::json!([v, v])).is_err());
     }
 }

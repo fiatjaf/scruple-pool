@@ -257,9 +257,9 @@ async fn miner(State(app): AppState, Path(addr): Path<String>) -> Json<Value> {
 // scruple-mm-hook-v1: called by sidechain nodes
 // ---------------------------------------------------------------------------------------------
 
-/// The enabled hook whose token the request carries.
+/// The enabled hook whose token the request carries, and its slot.
 #[allow(clippy::result_large_err)]
-fn hook_auth(app: &App, headers: &HeaderMap) -> Result<HookConfig, Response> {
+fn hook_auth(app: &App, headers: &HeaderMap) -> Result<(usize, HookConfig), Response> {
     let token =
         bearer(headers).ok_or_else(|| err(StatusCode::UNAUTHORIZED, "hook token required"))?;
     app.config
@@ -267,9 +267,10 @@ fn hook_auth(app: &App, headers: &HeaderMap) -> Result<HookConfig, Response> {
         .unwrap()
         .hooks
         .iter()
-        .find(|h| ct_eq(&h.token, token))
-        .filter(|h| h.enabled)
-        .cloned()
+        .enumerate()
+        .find(|(_, h)| ct_eq(&h.token, token))
+        .filter(|(_, h)| h.enabled)
+        .map(|(slot, h)| (slot, h.clone()))
         .ok_or_else(|| err(StatusCode::UNAUTHORIZED, "unknown or disabled hook token"))
 }
 
@@ -277,16 +278,16 @@ fn hook_auth(app: &App, headers: &HeaderMap) -> Result<HookConfig, Response> {
 /// heartbeat that keeps the work from going stale.
 async fn mm_work(State(app): AppState, headers: HeaderMap, body: axum::body::Bytes) -> Response {
     // Authenticate before looking at the body.
-    let hook = match hook_auth(&app, &headers) {
+    let (slot, hook) = match hook_auth(&app, &headers) {
         Ok(h) => h,
         Err(r) => return r,
     };
     let res = serde_json::from_slice::<WirePush>(&body)
         .map_err(|e| format!("bad work: {e}"))
-        .and_then(WirePush::validate);
+        .and_then(|w| w.validate(slot));
     let changed = {
         let mut states = app.hooks.lock().unwrap();
-        let st = states.entry(hook.id).or_default();
+        let st = &mut states[slot];
         st.last_seen = now_unix_secs();
         st.pushes += 1;
         match &res {
@@ -311,10 +312,10 @@ async fn mm_work(State(app): AppState, headers: HeaderMap, body: axum::body::Byt
             let job = app.current_job();
             Json(json!({
                 "ok": true,
-                "hook": hook.name,
+                "hook": hook.label(slot),
                 "stale_secs": stale,
                 "merge_mine": hook.merge_mine,
-                "vote_slots": hook.vote_slots,
+                "slot": slot,
                 "job_height": job.as_ref().map(|j| j.height),
             }))
             .into_response()
@@ -338,7 +339,7 @@ async fn mm_proofs(
     headers: HeaderMap,
     Query(q): Query<ProofsQuery>,
 ) -> Response {
-    let hook = match hook_auth(&app, &headers) {
+    let (slot, _) = match hook_auth(&app, &headers) {
         Ok(h) => h,
         Err(r) => return r,
     };
@@ -354,7 +355,7 @@ async fn mm_proofs(
             .unwrap()
             .aux_blocks
             .iter()
-            .filter(|a| a.hook_id == hook.id && a.id > q.after)
+            .filter(|a| a.hook_id == slot as u64 && a.id > q.after)
             .map(|a| {
                 json!({
                     "id": a.id,
@@ -382,7 +383,7 @@ async fn mm_result(
     Path(id): Path<u64>,
     body: axum::body::Bytes,
 ) -> Response {
-    let hook = match hook_auth(&app, &headers) {
+    let (slot, _) = match hook_auth(&app, &headers) {
         Ok(h) => h,
         Err(r) => return r,
     };
@@ -394,7 +395,7 @@ async fn mm_result(
     let Some(mut rec) = ledger
         .aux_blocks
         .iter()
-        .find(|a| a.id == id && a.hook_id == hook.id)
+        .find(|a| a.id == id && a.hook_id == slot as u64)
         .cloned()
     else {
         return err(StatusCode::NOT_FOUND, "no such proof for this hook");
@@ -409,9 +410,7 @@ async fn mm_result(
         return err(StatusCode::INTERNAL_SERVER_ERROR, e);
     }
     if r.accepted {
-        if let Some(st) = app.hooks.lock().unwrap().get_mut(&hook.id) {
-            st.aux_accepted += 1;
-        }
+        app.hooks.lock().unwrap()[slot].aux_accepted += 1;
     }
     Json(json!({ "ok": true })).into_response()
 }

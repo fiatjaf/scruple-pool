@@ -104,7 +104,8 @@ pub struct App {
     pub admin_token: String,
     pub config: RwLock<PoolConfig>,
     pub ledger: Mutex<Ledger>,
-    pub hooks: Mutex<HashMap<u64, HookState>>,
+    /// By slot.
+    pub hooks: Mutex<[HookState; SLOTS]>,
     pub jobs: Mutex<JobBook>,
     pub job_tx: watch::Sender<Option<Arc<Job>>>,
     /// Rebuild the job now (hook work or settings changed).
@@ -182,22 +183,24 @@ impl App {
     }
 
     /// The aux leaves (enabled merge-mining hooks with a fresh block hash, one per chain id) and
-    /// the vote on each slot (its policy, or the first fresh hook allowed to vote on it).
+    /// the vote on each slot (its policy, or what its hook last pushed).
     pub fn template_request(&self) -> TemplateRequest {
         let cfg = self.config.read().unwrap();
         let stale = cfg.settings.hook_stale_secs;
         let states = self.hooks.lock().unwrap();
         let now = now_unix_secs();
-        let fresh = |id: u64| {
-            states
-                .get(&id)
+        let fresh = |slot: usize| {
+            Some(&states[slot])
                 .filter(|st| now.saturating_sub(st.last_seen) <= stale)
                 .and_then(|st| st.work.as_ref())
         };
 
         let mut aux: Vec<AuxLeaf> = Vec::new();
-        for h in cfg.hooks.iter().filter(|h| h.enabled && h.merge_mine) {
-            let Some(work) = fresh(h.id) else { continue };
+        for (slot, h) in cfg.hooks.iter().enumerate() {
+            if !h.enabled || !h.merge_mine {
+                continue;
+            }
+            let Some(work) = fresh(slot) else { continue };
             let Some(hash) = work.block_hash else {
                 continue;
             };
@@ -206,8 +209,8 @@ impl App {
                 continue;
             }
             aux.push(AuxLeaf {
-                hook_id: h.id,
-                hook_name: h.name.clone(),
+                hook_id: slot as u64,
+                hook_name: h.label(slot),
                 chain_id,
                 block_hash: hex::encode(hash),
                 target_bits: work.target_bits,
@@ -230,25 +233,23 @@ impl App {
                     SlotPolicy::Down => manual("down", None),
                     SlotPolicy::Up { bundle } if bundle.is_empty() => manual("abstain", None),
                     SlotPolicy::Up { bundle } => manual("up", Some(bundle.clone())),
-                    SlotPolicy::Hook => cfg
-                        .hooks
-                        .iter()
-                        .filter(|h| h.enabled && h.vote_slots.contains(&slot))
-                        .find_map(|h| {
-                            let v = fresh(h.id)?.votes.iter().find(|v| v.slot == slot)?;
-                            Some(SlotVote {
+                    SlotPolicy::Hook => {
+                        let i = slot as usize;
+                        let h = &cfg.hooks[i];
+                        let pushed = fresh(i)
+                            .filter(|_| h.enabled)
+                            .and_then(|w| w.votes.iter().find(|v| v.slot == slot));
+                        match pushed {
+                            Some(v) => SlotVote {
                                 vote: v.clone(),
-                                source: h.name.clone(),
-                            })
-                        })
-                        .unwrap_or(SlotVote {
-                            vote: HookVote {
-                                slot,
-                                vote: "abstain".into(),
-                                bundle: None,
+                                source: h.label(i),
                             },
-                            source: "none".into(),
-                        }),
+                            None => SlotVote {
+                                source: "none".into(),
+                                ..manual("abstain", None)
+                            },
+                        }
+                    }
                 }
             })
             .collect();

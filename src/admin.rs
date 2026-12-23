@@ -12,7 +12,7 @@ use axum::extract::{Path, State};
 use axum::http::{header, HeaderMap};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Redirect, Response};
-use axum::routing::{delete, get, post, put};
+use axum::routing::{get, post, put};
 use axum::{Form, Router};
 use datastar::axum::ReadSignals;
 use datastar::prelude::{ExecuteScript, PatchElements};
@@ -43,10 +43,7 @@ pub fn router() -> Router<Arc<App>> {
         .route("/admin/logout", post(logout))
         .route("/admin/stream", get(stream))
         .route("/admin/settings", post(save_settings))
-        .route("/admin/hook-form", get(new_hook_form))
-        .route("/admin/hook-form/{id}", get(edit_hook_form))
-        .route("/admin/hooks", post(save_hook))
-        .route("/admin/hooks/{id}", delete(delete_hook))
+        .route("/admin/hooks", post(save_hooks))
         .route("/admin/votes/{slot}", put(set_vote))
         .route("/admin/sweep", post(sweep))
         .route("/admin/payouts/run", post(run_payouts))
@@ -242,110 +239,47 @@ async fn save_settings(
     }
 }
 
-async fn new_hook_form(State(app): AppState, headers: HeaderMap) -> Html {
+/// Saves every slot's hook from the one form of the hooks table, whose fields end in the slot:
+/// `name_0`, `token_0`, `enabled_0`, `merge_mine_0`... A blank token generates a new one.
+async fn save_hooks(
+    State(app): AppState,
+    headers: HeaderMap,
+    Form(form): Form<HashMap<String, String>>,
+) -> Html {
     guard!(app, headers);
-    views::hook_form(None)
-}
-
-async fn edit_hook_form(State(app): AppState, headers: HeaderMap, Path(id): Path<u64>) -> Html {
-    guard!(app, headers);
-    let hook = app
-        .config
-        .read()
-        .unwrap()
-        .hooks
-        .iter()
-        .find(|h| h.id == id)
-        .cloned();
-    match hook {
-        Some(h) => views::hook_form(Some(&h)),
-        None => views::flash(Err(format!("no hook {id}"))),
-    }
-}
-
-#[derive(Deserialize)]
-struct HookForm {
-    /// Empty for a new hook.
-    #[serde(default)]
-    id: String,
-    #[serde(default)]
-    name: String,
-    #[serde(default)]
-    token: String,
-    #[serde(default)]
-    vote_slots: String,
-    enabled: Option<String>,
-    merge_mine: Option<String>,
-}
-
-/// Adds a hook, or updates the one the form names. A blank token generates one for a new hook
-/// and keeps the old one otherwise.
-async fn save_hook(State(app): AppState, headers: HeaderMap, Form(f): Form<HookForm>) -> Html {
-    guard!(app, headers);
-    let res = (|| {
-        let vote_slots = f
-            .vote_slots
-            .split(',')
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(|s| s.parse::<u8>().map_err(|_| format!("bad vote slot {s:?}")))
-            .collect::<Result<Vec<_>, _>>()?;
-        let mut h = HookConfig {
-            id: 0,
-            name: f.name.trim().to_string(),
-            token: f.token.trim().to_string(),
-            enabled: f.enabled.is_some(),
-            merge_mine: f.merge_mine.is_some(),
-            vote_slots,
-        };
-        if f.id.trim().is_empty() {
-            if h.token.is_empty() {
-                h.token = hex::encode(rand::random::<[u8; 16]>());
-            }
-            edit_config(&app, |c| {
-                c.next_hook_id = c
-                    .next_hook_id
-                    .max(c.hooks.iter().map(|h| h.id).max().unwrap_or(0))
-                    + 1;
-                h.id = c.next_hook_id;
-                c.hooks.push(h.clone());
-                Ok(())
-            })?;
-            Ok(format!("added hook {}", h.id))
-        } else {
-            h.id = f.id.trim().parse().map_err(|_| "bad hook id")?;
-            edit_config(&app, |c| {
-                let slot = c
-                    .hooks
-                    .iter_mut()
-                    .find(|x| x.id == h.id)
-                    .ok_or("no such hook")?;
-                if h.token.is_empty() {
-                    h.token = slot.token.clone();
-                }
-                *slot = h.clone();
-                Ok(())
-            })?;
-            Ok(format!("saved hook {}", h.id))
-        }
-    })();
-    match res {
-        Ok(msg) => html! { (views::flash(Ok(msg))) (views::hook_form(None)) },
-        Err(e) => views::flash(Err(e)),
-    }
-}
-
-async fn delete_hook(State(app): AppState, headers: HeaderMap, Path(id): Path<u64>) -> Html {
-    guard!(app, headers);
+    let mut changed = [false; SLOTS];
     let res = edit_config(&app, |c| {
-        let before = c.hooks.len();
-        c.hooks.retain(|h| h.id != id);
-        if c.hooks.len() == before {
-            return Err("no such hook".into());
+        let old = c.hooks.clone();
+        for (i, h) in c.hooks.iter_mut().enumerate() {
+            let text = |k: &str| {
+                form.get(&format!("{k}_{i}"))
+                    .map(|s| s.trim().to_string())
+                    .ok_or(format!("slot {i}: no {k} (reload the page)"))
+            };
+            *h = HookConfig {
+                name: text("name")?,
+                token: text("token")?,
+                enabled: form.contains_key(&format!("enabled_{i}")),
+                merge_mine: form.contains_key(&format!("merge_mine_{i}")),
+            };
+        }
+        c.fill_tokens();
+        for (i, h) in c.hooks.iter().enumerate() {
+            changed[i] = h.token != old[i].token;
         }
         Ok(())
     });
-    views::flash(res.map(|_| format!("deleted hook {id}")))
+    if res.is_ok() && changed.contains(&true) {
+        // Another token is another sidechain: forget what the previous one pushed.
+        let mut states = app.hooks.lock().unwrap();
+        for (st, _) in states.iter_mut().zip(changed).filter(|(_, c)| *c) {
+            *st = Default::default();
+        }
+        drop(states);
+        app.rebuild.notify_one();
+        app.admin_changed.send_replace(());
+    }
+    views::flash(res.map(|_| "hooks saved".into()))
 }
 
 #[derive(Deserialize)]

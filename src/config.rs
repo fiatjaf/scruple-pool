@@ -5,7 +5,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use scruple::drivechain::SLOTS;
-use serde::{Deserialize, Serialize};
+use serde::de::Error as _;
+use serde::{Deserialize, Deserializer, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -61,39 +62,81 @@ impl Default for Settings {
     }
 }
 
-/// A sidechain node allowed to push work over `scruple-mm-hook-v1` (see HOOKS.md).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// The hook of one drivechain slot: the sidechain node pegged to that slot pushes work over
+/// `scruple-mm-hook-v1` (see HOOKS.md) with this token. A hook's id is its slot.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct HookConfig {
-    pub id: u64,
+    /// Display name, optional.
     pub name: String,
-    /// Bearer token identifying the hook on `/mm/v1/*`; generated when added without one.
+    /// Bearer token identifying the hook on `/mm/v1/*`; generated when blank.
     pub token: String,
     pub enabled: bool,
     /// Commit this hook's block hashes in the coinbase.
     pub merge_mine: bool,
-    /// Slots whose votes this hook may set (for slots whose policy is `hook`).
-    pub vote_slots: Vec<u8>,
 }
 
 impl Default for HookConfig {
     fn default() -> Self {
         HookConfig {
-            id: 0,
             name: String::new(),
             token: String::new(),
             enabled: true,
             merge_mine: true,
-            vote_slots: Vec::new(),
         }
     }
+}
+
+impl HookConfig {
+    pub fn label(&self, slot: usize) -> String {
+        if self.name.is_empty() {
+            format!("slot {slot}")
+        } else {
+            self.name.clone()
+        }
+    }
+}
+
+/// Reads the hooks, one per slot. Configs saved when hooks were a free-form list with
+/// `vote_slots` get each hook placed in a slot it could vote on, or else in any free one, so
+/// its token keeps working.
+fn slot_hooks<'de, D: Deserializer<'de>>(d: D) -> Result<[HookConfig; SLOTS], D::Error> {
+    #[derive(Deserialize)]
+    struct Saved {
+        vote_slots: Option<Vec<usize>>,
+        #[serde(flatten)]
+        hook: HookConfig,
+    }
+    let saved = Vec::<Saved>::deserialize(d)?;
+    if saved.len() > SLOTS {
+        return Err(D::Error::custom(format!(
+            "{} hooks, but there is one per drivechain slot ({SLOTS}): remove some",
+            saved.len()
+        )));
+    }
+    let mut slots: [Option<HookConfig>; SLOTS] = Default::default();
+    let mut homeless = Vec::new();
+    for (i, s) in saved.into_iter().enumerate() {
+        let wanted = s.vote_slots.unwrap_or_else(|| vec![i]);
+        match wanted
+            .into_iter()
+            .find(|&w| slots.get(w).is_some_and(Option::is_none))
+        {
+            Some(w) => slots[w] = Some(s.hook),
+            None => homeless.push(s.hook),
+        }
+    }
+    for (free, h) in slots.iter_mut().filter(|s| s.is_none()).zip(homeless) {
+        *free = Some(h);
+    }
+    Ok(slots.map(Option::unwrap_or_default))
 }
 
 /// How the pool votes on one drivechain slot.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(tag = "mode", rename_all = "snake_case")]
 pub enum SlotPolicy {
-    /// Follow the first enabled hook allowed to vote on the slot (abstain if none says anything).
+    /// Follow the slot's hook (abstain if it is disabled or says nothing).
     #[default]
     Hook,
     Abstain,
@@ -110,9 +153,10 @@ pub enum SlotPolicy {
 #[serde(default)]
 pub struct PoolConfig {
     pub settings: Settings,
-    pub hooks: Vec<HookConfig>,
+    /// By slot.
+    #[serde(deserialize_with = "slot_hooks")]
+    pub hooks: [HookConfig; SLOTS],
     pub slots: [SlotPolicy; SLOTS],
-    pub next_hook_id: u64,
 }
 
 impl PoolConfig {
@@ -120,12 +164,27 @@ impl PoolConfig {
         data_dir.join("config.json")
     }
 
+    /// Load the config, generating (and saving) the tokens of hooks that have none yet.
     pub fn load(data_dir: &Path) -> Result<Self, String> {
-        match fs::read_to_string(Self::path(data_dir)) {
-            Ok(s) => serde_json::from_str(&s).map_err(|e| format!("config.json: {e}")),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
-            Err(e) => Err(format!("config.json: {e}")),
+        let mut cfg: Self = match fs::read_to_string(Self::path(data_dir)) {
+            Ok(s) => serde_json::from_str(&s).map_err(|e| format!("config.json: {e}"))?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Self::default(),
+            Err(e) => return Err(format!("config.json: {e}")),
+        };
+        if cfg.fill_tokens() {
+            cfg.save(data_dir)?;
         }
+        Ok(cfg)
+    }
+
+    /// Generate a token for every hook without one. Returns whether there was any.
+    pub fn fill_tokens(&mut self) -> bool {
+        let mut any = false;
+        for h in self.hooks.iter_mut().filter(|h| h.token.is_empty()) {
+            h.token = hex::encode(rand::random::<[u8; 16]>());
+            any = true;
+        }
+        any
     }
 
     pub fn save(&self, data_dir: &Path) -> Result<(), String> {
@@ -155,19 +214,10 @@ impl PoolConfig {
         }
         for (i, h) in self.hooks.iter().enumerate() {
             if h.token.len() < 16 {
-                return Err(format!(
-                    "hook {:?}: token must be at least 16 characters",
-                    h.name
-                ));
+                return Err(format!("slot {i}: token must be at least 16 characters"));
             }
-            if self.hooks[..i].iter().any(|o| o.token == h.token) {
-                return Err(format!(
-                    "hook {:?}: token already used by another hook",
-                    h.name
-                ));
-            }
-            if h.vote_slots.iter().any(|&s| s as usize >= SLOTS) {
-                return Err(format!("hook {:?}: slots are 0..{}", h.name, SLOTS - 1));
+            if let Some(o) = self.hooks[..i].iter().position(|o| o.token == h.token) {
+                return Err(format!("slots {o} and {i} have the same token"));
             }
         }
         Ok(())
@@ -177,6 +227,47 @@ impl PoolConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hooks_are_one_per_slot() {
+        let mut c: PoolConfig = serde_json::from_str("{}").unwrap();
+        assert!(c.fill_tokens());
+        assert!(!c.fill_tokens());
+        c.validate().unwrap();
+        c.hooks[3].name = "toychain".into();
+        c.hooks[4].enabled = false;
+        let back: PoolConfig = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
+        assert_eq!(back.hooks, c.hooks);
+        c.hooks[0].token = c.hooks[5].token.clone();
+        assert!(c.validate().is_err());
+    }
+
+    #[test]
+    fn old_hook_lists_move_into_slots() {
+        let hook = |id: u64, slots: &[u8]| {
+            serde_json::json!({
+                "id": id, "name": format!("h{id}"), "token": format!("token-token-token-{id}"),
+                "enabled": id != 4, "merge_mine": true, "vote_slots": slots,
+            })
+        };
+        let load = |hooks: Vec<serde_json::Value>| {
+            serde_json::from_value::<PoolConfig>(
+                serde_json::json!({ "hooks": hooks, "next_hook_id": 9 }),
+            )
+        };
+        let c = load(vec![
+            hook(3, &[2]),
+            hook(4, &[1]),
+            hook(5, &[]),
+            hook(6, &[2, 5]),
+        ])
+        .unwrap();
+        let names: Vec<_> = c.hooks.iter().map(|h| h.name.as_str()).collect();
+        assert_eq!(names, ["h5", "h4", "h3", "", "", "h6"]);
+        assert_eq!(c.hooks[2].token, "token-token-token-3");
+        assert!(!c.hooks[1].enabled);
+        assert!(load((0..7).map(|i| hook(i, &[])).collect()).is_err());
+    }
 
     #[test]
     fn an_up_policy_saved_by_receiver_still_loads() {

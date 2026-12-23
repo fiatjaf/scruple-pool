@@ -21,13 +21,13 @@ The pool never connects to the sidechain node. The sidechain node makes all the 
 
 ### Hooks and the bearer token
 
-Each sidechain is represented on the pool by a **hook**: a record the pool admin creates in the pool's web interface. The admin chooses the hook's display name, whether its hash is merge-mined (`merge_mine`), and which drivechain slots it may vote on (`vote_slots`). The admin also sets a **token** for that hook (the pool generates one if left blank) and gives it to the sidechain operator. Nothing else needs configuring on the pool side.
+The pool has one **hook** per drivechain slot (0-5), each with its own generated **token**. The pool admin gives a slot's token to the operator of the sidechain pegged to that slot. In the pool's web interface the admin can also name each hook, replace its token, disable it, or stop merge-mining its hash (`merge_mine`). There are no hooks to create, and nothing else needs configuring on the pool side.
 
 The token is the hook's credential, not a chain identifier. Because one pool serves many sidechains, every `/mm/v1/*` request must carry the caller's token as `Authorization: Bearer <token>`. The pool looks up the enabled hook with that token and uses that hook record to:
 
 - store the caller's current work and votes separately from every other hook's;
 - return only proofs belonging to that hook, and accept result reports only for that hook's proofs;
-- enforce the hook's `merge_mine` and `vote_slots` permissions;
+- enforce the hook's `merge_mine` permission, and that it only votes on its own slot;
 - reject requests whose token is unknown or belongs to a disabled hook with `401`.
 
 The `chain_id` in the `POST /mm/v1/work` body is the chain whose block is being merge-mined; it is payload data, not authentication. The bearer token is separate from it and is what tells the pool *which hook is calling*. Keep the token secret: anyone who has it can act as that hook within its configured permissions.
@@ -78,18 +78,19 @@ Called by the **sidechain node** to tell the pool what to commit and how to vote
 | `name`        | display name (optional)                                                                                                    |
 | `block_hash`  | 32-byte hash (hex) of the candidate block to commit, or `null` when there is nothing to mine right now (votes still apply) |
 | `target_bits` | the chain's proof-of-work target, in scruple's compact format                                                              |
-| `votes`       | zero or more slot votes, at most one per slot (see below)                                                                  |
+| `votes`       | at most one vote, on the hook's own slot (see below)                                                                       |
 
 Reply:
 
 ```json
-{ "ok": true, "hook": "toychain", "stale_secs": 30, "merge_mine": true, "vote_slots": [1], "job_height": 1042 }
+{ "ok": true, "hook": "toychain", "stale_secs": 30, "merge_mine": true, "slot": 1, "job_height": 1042 }
 ```
 
 - **Push whenever something changes:** a new candidate (new tip, new txs) or a different vote.
 - **Push at least every `stale_secs / 3` anyway.** Unchanged pushes are a heartbeat. Work not refreshed for `stale_secs` (30 s by default) is dropped: its hash leaves the coinbase and its votes stop counting.
 - **Keep every candidate you push for a couple of minutes**, since a proof can arrive for any of them.
-- `merge_mine` and `vote_slots` echo what the admin allows this sidechain: whether its hash is committed, and which slots' votes it may decide.
+- `merge_mine` echoes whether the admin lets this sidechain's hash be committed, and `slot` is the drivechain slot the token belongs to.
+- A push voting on any other slot is rejected with `400`: the node is using another slot's token, or was started with the wrong `--slot`.
 
 ### Votes
 
@@ -105,7 +106,7 @@ These are exactly `get_block_template`'s `votes` entries:
 - `down` votes against every candidate in the slot. `abstain` leaves them alone.
 - Votes are BIP-300 style: up on one candidate is down on the others.
 
-The pool only uses a vote if the admin allowed this sidechain to vote on that slot and the slot's policy is `hook`. The admin can instead fix any slot to a manual `abstain`, `down` or `up` (on a bundle id).
+The pool only uses a vote if the slot's policy is `hook`, the default. The admin can instead fix any slot to a manual `abstain`, `down` or `up` (on a bundle id).
 
 ## `GET /mm/v1/proofs?after=<id>&wait=<secs>`
 
