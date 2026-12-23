@@ -439,7 +439,7 @@ pub fn votes(app: &App, info: &Result<Value, String>) -> Html {
             h2 { "peg-out proposals" }
             @match info {
                 Err(e) => p.err { "asking the scruple node: " (e) },
-                Ok(info) => (proposals(info, &names, cast, height)),
+                Ok(info) => (proposals(info, &names, &policies, cast, height)),
             }
             h2 { "how we vote" }
             p { small {
@@ -502,15 +502,56 @@ fn vote_meaning(v: &SlotVote) -> Html {
     }
 }
 
+/// A button that sets a slot's policy, like the form in "how we vote" does.
+fn policy_button(slot: u64, mode: &str, bundle: &str, label: &str) -> Html {
+    html! {
+        form style="display: inline" data-on:submit={ "@put('/admin/votes/" (slot) "', {contentType: 'form'})" } {
+            input type="hidden" name="mode" value=(mode);
+            input type="hidden" name="bundle" value=(bundle);
+            button { (label) }
+        }
+    }
+}
+
+/// Buttons to vote on a proposal by hand, leaving out what the slot's policy already is.
+/// Voting down is always about the whole slot, so `others` says if there is more there.
+fn vote_buttons(slot: u64, bundle: &str, policy: &SlotPolicy, live: bool, others: bool) -> Html {
+    let up = matches!(policy, SlotPolicy::Up { bundle: b } if b == bundle);
+    html! {
+        br;
+        @if !up { (policy_button(slot, "up", bundle, "vote for")) " " }
+        // Nothing to vote against until it is in the drivechain state.
+        @if live && *policy != SlotPolicy::Down {
+            (policy_button(slot, "down", "", if others { "vote against all in this slot" } else { "vote against" }))
+            " "
+        }
+        @if *policy != SlotPolicy::Hook { (policy_button(slot, "hook", "", "let the hook decide")) }
+    }
+}
+
 /// Every peg-out the node knows of, by how far along it is: approved, being voted on, and
 /// announced but not in the drivechain state yet. `height` is that of the block being mined.
-fn proposals(info: &Value, names: &[String], cast: &[SlotVote], height: Option<u64>) -> Html {
+fn proposals(
+    info: &Value,
+    names: &[String],
+    policies: &[SlotPolicy],
+    cast: &[SlotVote],
+    height: Option<u64>,
+) -> Html {
     let list = |v: &Value| v.as_array().cloned().unwrap_or_default();
     let num = |v: &Value| v.as_u64().unwrap_or(0);
     let threshold = num(&info["threshold"]);
     let vote = |slot: u64| cast.get(slot as usize).map(|v| &v.vote);
     let backed = |slot: u64, bundle: &Value| {
         vote(slot).is_some_and(|v| v.vote == "up" && v.bundle.as_deref() == bundle.as_str())
+    };
+    let buttons = |slot: u64, p: &Value, live: bool, others: bool| {
+        let bundle = p["bundle"].as_str().unwrap_or_default();
+        html! {
+            @if let Some(policy) = policies.get(slot as usize) {
+                (vote_buttons(slot, bundle, policy, live, others))
+            }
+        }
     };
     let row = |slot: u64, p: &Value, state: Html, ours: Html| {
         let receivers = list(&p["receivers"]);
@@ -544,7 +585,8 @@ fn proposals(info: &Value, names: &[String], cast: &[SlotVote], height: Option<u
     }
     for s in list(&info["slots"]) {
         let (slot, balance) = (num(&s["slot"]), num(&s["balance"]));
-        for p in list(&s["candidates"]) {
+        let candidates = list(&s["candidates"]);
+        for p in &candidates {
             let votes = num(&p["votes"]);
             let cost = num(&p["amount"]) + num(&p["bond"]["amount"]);
             let state = html! {
@@ -571,7 +613,8 @@ fn proposals(info: &Value, names: &[String], cast: &[SlotVote], height: Option<u
                 Some("down") => html! { b { "against" } },
                 Some(_) => html! { "abstaining" },
             };
-            rows.push(row(slot, &p, state, ours));
+            let ours = html! { (ours) (buttons(slot, p, true, candidates.len() > 1)) };
+            rows.push(row(slot, p, state, ours));
         }
     }
     // The live ones are already among the candidates.
@@ -588,6 +631,7 @@ fn proposals(info: &Value, names: &[String], cast: &[SlotVote], height: Option<u
         } else {
             html! { "not including it" }
         };
+        let ours = html! { (ours) (buttons(slot, &p, false, false)) };
         rows.push(row(slot, &p, state, ours));
     }
     html! {
@@ -925,7 +969,36 @@ mod tests {
             },
             source: "toychain".into(),
         };
-        proposals(info, &["toychain".into()], &[cast], Some(110)).into_string()
+        proposals(
+            info,
+            &["toychain".into()],
+            &[SlotPolicy::Hook],
+            &[cast],
+            Some(110),
+        )
+        .into_string()
+    }
+
+    #[test]
+    fn vote_buttons_leave_out_the_current_policy() {
+        let labels = |policy: SlotPolicy, live, others| {
+            let html = vote_buttons(1, "aa", &policy, live, others).into_string();
+            html.split("<button>")
+                .skip(1)
+                .map(|b| b.split('<').next().unwrap().to_string())
+                .collect::<Vec<_>>()
+        };
+        let up = |b: &str| SlotPolicy::Up { bundle: b.into() };
+        let (yes, no, hook) = ("vote for", "vote against", "let the hook decide");
+        assert_eq!(labels(SlotPolicy::Hook, true, false), [yes, no]);
+        assert_eq!(labels(up("aa"), true, false), [no, hook]);
+        assert_eq!(labels(up("bb"), true, false), [yes, no, hook]);
+        assert_eq!(labels(SlotPolicy::Down, true, false), [yes, hook]);
+        assert_eq!(labels(SlotPolicy::Hook, false, false), [yes]);
+        assert_eq!(
+            labels(SlotPolicy::Hook, true, true),
+            [yes, "vote against all in this slot"]
+        );
     }
 
     #[test]
