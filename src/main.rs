@@ -205,7 +205,7 @@ async fn run(cli: Cli) -> Result<(), String> {
         cli.listen,
         cli.data_dir.join("admin.token").display()
     );
-    println!("[pool] merge-mining key P = {}…", &hex::encode(mm_pk)[..16]);
+    println!("[pool] merge-mining key P = {}", hex::encode(mm_pk));
 
     let shutdown_app = app.clone();
     axum::serve(listener, web::router(app))

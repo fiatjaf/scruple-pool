@@ -16,6 +16,8 @@ const CSS: &str = r#"
   table { border-collapse: collapse; margin: 4px 0 12px; }
   th, td { border: 1px solid #999; padding: 2px 6px; text-align: left; vertical-align: top; font-size: 13px; }
   code, .h { font-family: monospace; font-size: 12px; word-break: break-all; }
+  span.h { display: inline-block; max-width: 17ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    vertical-align: bottom; user-select: all; }
   .err { color: #b00; }
   section { overflow-x: auto; }
   header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 16px; }
@@ -71,8 +73,9 @@ fn xsl(grains: u64) -> String {
 }
 
 /// A hash, cut short, with the whole of it on hover.
+/// A long string, shortened only by the CSS: it is all there to be copied, and a click selects it.
 fn h(s: &str) -> Html {
-    html! { span.h title=(s) { (s.chars().take(16).collect::<String>()) "…" } }
+    html! { span.h title=(s) { (s) } }
 }
 
 fn ago(t: u64) -> String {
@@ -92,16 +95,14 @@ fn fmt_hps(n: u64) -> String {
     }
 }
 
-fn output_state(o: &CoinbaseOutput) -> String {
-    match (&o.swept_by, o.unspent) {
-        (Some(txid), _) => format!("swept {}…", &txid[..txid.len().min(16)]),
-        (None, None) => String::new(),
-        (None, Some(unspent)) => {
-            let s = if unspent { "unspent" } else { "spent" };
-            if o.mature {
-                format!("{s}, mature")
-            } else {
-                s.into()
+fn output_state(o: &CoinbaseOutput) -> Html {
+    html! {
+        @match (&o.swept_by, o.unspent) {
+            (Some(txid), _) => { "swept " (h(txid)) }
+            (None, None) => {}
+            (None, Some(unspent)) => {
+                @if unspent { "unspent" } @else { "spent" }
+                @if o.mature { ", mature" }
             }
         }
     }
