@@ -19,6 +19,10 @@ pub struct WirePush {
     pub block_hash: Option<String>,
     pub target_bits: u32,
     #[serde(default)]
+    pub reward: u64,
+    #[serde(default)]
+    pub deposits: u64,
+    #[serde(default)]
     pub votes: Vec<HookVote>,
 }
 
@@ -42,7 +46,19 @@ pub struct Work {
     #[serde(with = "opt_hex_hash")]
     pub block_hash: Option<Hash32>,
     pub target_bits: u32,
+    /// What the block pays its miner, in the sidechain's coins.
+    pub reward: u64,
+    /// How many deposits the block credits.
+    pub deposits: u64,
     pub votes: Vec<HookVote>,
+}
+
+impl Work {
+    /// The block to commit: only one that pays its miner or credits deposits is worth mining.
+    pub fn block_to_mine(&self) -> Option<Hash32> {
+        self.block_hash
+            .filter(|_| self.reward > 0 || self.deposits > 0)
+    }
 }
 
 /// `POST /mm/v1/proofs/{id}/result` body: what the sidechain node made of a proof.
@@ -102,6 +118,8 @@ impl WirePush {
                 .map(|h| parse_hash(h, "block_hash"))
                 .transpose()?,
             target_bits: self.target_bits,
+            reward: self.reward,
+            deposits: self.deposits,
             votes: self.votes,
         })
     }
@@ -147,6 +165,30 @@ mod tests {
         assert!(push(old).is_err());
         assert!(push(serde_json::json!([{ "slot": 1, "vote": "up", "bundle": "abcd" }])).is_err());
         assert!(push(serde_json::json!([{ "slot": 1, "vote": "down" }])).is_ok());
+    }
+
+    #[test]
+    fn only_blocks_with_a_reward_or_deposits_are_mined() {
+        let mined = |extra: serde_json::Value| {
+            let mut w = serde_json::json!({
+                "protocol": PROTOCOL,
+                "chain_id": hex::encode([1u8; 32]),
+                "block_hash": hex::encode([2u8; 32]),
+                "target_bits": 0x2003_ffff,
+            });
+            w.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            let w: WirePush = serde_json::from_value(w).unwrap();
+            w.validate(1).unwrap().block_to_mine().is_some()
+        };
+        assert!(!mined(serde_json::json!({})));
+        assert!(!mined(serde_json::json!({ "reward": 0, "deposits": 0 })));
+        assert!(mined(serde_json::json!({ "reward": 1 })));
+        assert!(mined(serde_json::json!({ "deposits": 1 })));
+        assert!(!mined(
+            serde_json::json!({ "reward": 1, "block_hash": null })
+        ));
     }
 
     #[test]

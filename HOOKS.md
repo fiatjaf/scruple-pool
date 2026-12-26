@@ -65,6 +65,8 @@ Called by the **sidechain node** to tell the pool what to commit and how to vote
   "name": "toychain",
   "block_hash": "a9cd0bd34f685991fa317976878ce65aced5111c71859f0ec7a9b9f76806ac48",
   "target_bits": 537133055,
+  "reward": 250,
+  "deposits": 1,
   "votes": [
     { "slot": 1, "vote": "up", "bundle": "3f9a...c21e" }
   ]
@@ -78,6 +80,8 @@ Called by the **sidechain node** to tell the pool what to commit and how to vote
 | `name`        | display name (optional)                                                                                                    |
 | `block_hash`  | 32-byte hash (hex) of the candidate block to commit, or `null` when there is nothing to mine right now (votes still apply) |
 | `target_bits` | the chain's proof-of-work target, in scruple's compact format                                                              |
+| `reward`      | what the candidate pays its miner, in the sidechain's smallest unit (0 if missing)                                         |
+| `deposits`    | how many deposits the candidate credits (0 if missing)                                                                     |
 | `votes`       | at most one vote, on the hook's own slot (see below)                                                                       |
 
 Reply:
@@ -86,6 +90,7 @@ Reply:
 { "ok": true, "hook": "toychain", "stale_secs": 30, "merge_mine": true, "slot": 1, "job_height": 1042 }
 ```
 
+- **Only blocks worth mining are committed:** the pool leaves `block_hash` out of the coinbase unless `reward` or `deposits` is above 0. Votes count either way.
 - **Push whenever something changes:** a new candidate (new tip, new txs) or a different vote.
 - **Push at least every `stale_secs / 3` anyway.** Unchanged pushes are a heartbeat. Work not refreshed for `stale_secs` (30 s by default) is dropped: its hash leaves the coinbase and its votes stop counting.
 - **Keep every candidate you push for a couple of minutes**, since a proof can arrive for any of them.

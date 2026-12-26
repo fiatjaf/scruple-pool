@@ -399,7 +399,11 @@ pub fn hooks(app: &App) -> Html {
                                     (w.name) " " (h(&hex::encode(w.chain_id))) br;
                                     "block "
                                     @match w.block_hash {
-                                        Some(b) => (h(&hex::encode(b))),
+                                        Some(b) => {
+                                            (h(&hex::encode(b))) br;
+                                            "reward " (w.reward) ", " (w.deposits) " deposits"
+                                            @if w.block_to_mine().is_none() { ": " i { "not worth mining" } }
+                                        }
                                         None => i { "none" },
                                     }
                                 }

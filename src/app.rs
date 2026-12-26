@@ -191,7 +191,7 @@ impl App {
         *self.last_error.lock().unwrap() = e;
     }
 
-    /// The aux leaves (enabled merge-mining hooks with a fresh block hash, one per chain id) and
+    /// The aux leaves (enabled merge-mining hooks with a fresh block worth mining, one per chain id) and
     /// the vote on each slot (its policy, or what its hook last pushed).
     pub fn template_request(&self) -> TemplateRequest {
         let cfg = self.config.read().unwrap();
@@ -210,7 +210,7 @@ impl App {
                 continue;
             }
             let Some(work) = fresh(slot) else { continue };
-            let Some(hash) = work.block_hash else {
+            let Some(hash) = work.block_to_mine() else {
                 continue;
             };
             let chain_id = hex::encode(work.chain_id);
